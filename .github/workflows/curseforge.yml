@@ -1,0 +1,102 @@
+# Uploads the two jars attached to a GitHub release (1.20.1 Forge + 1.21.1 NeoForge) to CurseForge.
+# Nothing is built here: the exact jars from the release are uploaded.
+#
+# Double-upload guard (CurseForge flags duplicate files):
+#  - each jar is its own job; a job is skipped if an earlier non-dry run for the same tag
+#    already finished that jar successfully, so re-running a failed run only redoes the missing jar
+#  - no automatic retry (retry-attempts: 1): a failed upload may still have reached CurseForge,
+#    so check the project's Files tab before re-running
+#  - releases uploaded by hand before this workflow existed have no run history:
+#    never start a non-dry run for those tags
+name: Publish to CurseForge
+run-name: CurseForge ${{ github.event.release.tag_name || inputs.tag }}${{ inputs.dry_run && ' (dry run)' || '' }}
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (e.g. v1.0.3)
+        required: true
+      dry_run:
+        description: Only download and check the jars, do not upload
+        type: boolean
+        default: true
+
+concurrency:
+  group: curseforge-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+  JAR_PREFIX: classloadout
+  CURSEFORGE_ID: 1642029
+  # CurseForge project ids. "minecraft#(ignore)" means "no dependencies" (an empty value would
+  # make mc-publish read them from the jar metadata instead).
+  CURSEFORGE_DEPS: |
+    minecraft#(ignore)
+
+jobs:
+  publish:
+    name: ${{ matrix.mc }}-${{ matrix.loader }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { mc: 1.20.1, loader: forge, java: 17 }
+          - { mc: 1.21.1, loader: neoforge, java: 21 }
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download the jar and notes from the release
+        id: release
+        run: |
+          version="${TAG#v}"
+          jar="${JAR_PREFIX}-${{ matrix.mc }}-${{ matrix.loader }}-${version}.jar"
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p "$jar" -D dist
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json body -q .body > changelog.md
+          prerelease=$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isPrerelease -q .isPrerelease)
+          type=release; [ "$prerelease" = true ] && type=beta
+          echo "jar=$jar" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "type=$type" >> "$GITHUB_OUTPUT"
+          echo "Would upload $jar as $type to CurseForge project $CURSEFORGE_ID (${{ matrix.mc }}, ${{ matrix.loader }}, Java ${{ matrix.java }})" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Skip if this jar was already uploaded for this tag
+        id: guard
+        run: |
+          job="${{ matrix.mc }}-${{ matrix.loader }}"
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/curseforge.yml/runs?per_page=100" \
+            --jq ".workflow_runs[] | select(.display_title == \"CurseForge $TAG\") | .id")
+          for id in $runs; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=all" \
+                --jq ".jobs[] | select(.name == \"$job\" and .conclusion == \"success\") | .id" | grep -q .; then
+              echo "::warning::$job for $TAG was already uploaded by run $id, skipping"
+              echo "Skipped: already uploaded by run $id" >> "$GITHUB_STEP_SUMMARY"
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+
+      - name: Upload to CurseForge
+        if: steps.guard.outputs.skip != 'true' && !inputs.dry_run
+        uses: Kir-Antipov/mc-publish@v3.3
+        with:
+          curseforge-id: ${{ env.CURSEFORGE_ID }}
+          curseforge-token: ${{ secrets.CURSEFORGE_TOKEN }}
+          files: dist/${{ steps.release.outputs.jar }}
+          name: ${{ steps.release.outputs.jar }}
+          version: ${{ steps.release.outputs.version }}
+          version-type: ${{ steps.release.outputs.type }}
+          changelog-file: changelog.md
+          loaders: ${{ matrix.loader }}
+          game-versions: ${{ matrix.mc }}
+          java: ${{ matrix.java }}
+          curseforge-dependencies: ${{ env.CURSEFORGE_DEPS }}
+          retry-attempts: 1
