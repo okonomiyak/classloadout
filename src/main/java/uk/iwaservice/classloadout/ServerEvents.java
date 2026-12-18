@@ -13,6 +13,7 @@ import net.minecraft.tags.TagKey;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.OwnableEntity;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
@@ -38,10 +39,7 @@ import uk.iwaservice.classloadout.loadout.PersonalLoadout;
 import uk.iwaservice.classloadout.loadout.ShopTrials;
 import uk.iwaservice.classloadout.loadout.TeamKits;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Map;
-import java.util.UUID;
+import java.util.*;
 
 /** Forge-bus event handlers: command registration, respawn equip, login sync, hammer AOE breaking. */
 public final class ServerEvents {
@@ -290,6 +288,9 @@ public final class ServerEvents {
         if (event.isEndConquered() || !(event.getEntity() instanceof ServerPlayer player)) {
             return;
         }
+        if (Config.REMOVE_PLACED_ON_RESPAWN.get()) {
+            removePlacedDevices(player);
+        }
         LoadoutManager manager = LoadoutManager.get(player.server);
         // Matches equip-on-respawn's own convention: a player who has never touched their
         // loadout is left alone entirely, by both the clear and the equip below. The spawn
@@ -440,11 +441,39 @@ public final class ServerEvents {
         if (Config.CLEAR_INVENTORY_ON_DEATH.get()) {
             clearInventoryExceptProtected(player, manager);
         }
+        removePlacedDevices(player);
         ResourceLocation[] slots = equipLoadout(player, manager);
         if (slots != null) {
             grantAmmoForSlots(player, slots, manager);
         }
         grantSpawnKit(player, manager);
+    }
+
+    /**
+     * Discards the player's previously placed devices (e.g. SuperbWarfare claymores/C4) in every
+     * loaded dimension, so a refill replaces them rather than letting them accumulate. Matches by
+     * entity type id against {@code refill.removePlacedOnRefill} and by vanilla {@link OwnableEntity}
+     * owner, so it needs no compile-time dependency on the other mod. Entities in unloaded chunks
+     * are not reached.
+     */
+    private static void removePlacedDevices(ServerPlayer player) {
+        Set<String> ids = new HashSet<>(Config.REFILL_REMOVE_ENTITIES.get());
+        if (ids.isEmpty()) {
+            return;
+        }
+        UUID owner = player.getUUID();
+        for (ServerLevel level : player.server.getAllLevels()) {
+            List<Entity> found = new ArrayList<>();
+            for (Entity entity : level.getAllEntities()) {
+                if (entity instanceof OwnableEntity ownable && owner.equals(ownable.getOwnerUUID())) {
+                    ResourceLocation typeId = ForgeRegistries.ENTITY_TYPES.getKey(entity.getType());
+                    if (typeId != null && ids.contains(typeId.toString())) {
+                        found.add(entity);
+                    }
+                }
+            }
+            found.forEach(Entity::discard);
+        }
     }
 
     /**

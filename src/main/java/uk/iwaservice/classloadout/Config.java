@@ -31,6 +31,9 @@ public final class Config {
 
     public static final ForgeConfigSpec.IntValue HAMMER_AOE_RADIUS;
 
+    public static final ForgeConfigSpec.ConfigValue<java.util.List<? extends String>> REFILL_REMOVE_ENTITIES;
+    public static final ForgeConfigSpec.BooleanValue REMOVE_PLACED_ON_RESPAWN;
+
     public static final ForgeConfigSpec.ConfigValue<java.util.List<? extends String>> SHOP_TRIAL_TEAMS;
 
     static {
@@ -119,6 +122,21 @@ public final class Config {
                         "gamerule turned on - if it's off, vanilla already drops (and permanently loses) items,",
                         "protected or not, before this ever runs.")
                 .define("clearInventoryOnDeath", true);
+        b.pop();
+
+        b.push("refill");
+        REFILL_REMOVE_ENTITIES = b
+                .comment("Entity type ids (modid:path) of owner-tracked placed devices that get removed from the world",
+                        "when their owner refills at a loadout station / re-equips immediately (same path as",
+                        "/class select etc.), so the refilled gadget replaces the old one instead of piling up.",
+                        "Only entities owned by the refilling player are removed. An empty list disables this.")
+                .defineListAllowEmpty("removePlacedOnRefill",
+                        java.util.List.of("superbwarfare:claymore", "superbwarfare:c4"),
+                        o -> o instanceof String);
+        REMOVE_PLACED_ON_RESPAWN = b
+                .comment("If true, the same devices (removePlacedOnRefill list) owned by a player are also",
+                        "removed when that player respawns. Independent of the personal-loadout gate.")
+                .define("removePlacedOnRespawn", false);
         b.pop();
 
         b.push("hammer");
