@@ -17,16 +17,10 @@ import uk.iwaservice.classloadout.block.LoadoutLockerBlock;
 import uk.iwaservice.classloadout.block.LoadoutStationBlock;
 import uk.iwaservice.classloadout.block.entity.LoadoutLockerBlockEntity;
 import uk.iwaservice.classloadout.block.entity.LoadoutStationBlockEntity;
-import uk.iwaservice.classloadout.cover.CoverEntity;
-import uk.iwaservice.classloadout.cover.CoverPlacerItem;
 import uk.iwaservice.classloadout.resupply.AmmoDropItem;
 import uk.iwaservice.classloadout.resupply.AmmoPackEntity;
-import uk.iwaservice.classloadout.resupply.BandageItem;
 import uk.iwaservice.classloadout.resupply.HealthPackEntity;
 import uk.iwaservice.classloadout.resupply.ResupplyPackPlacerItem;
-import uk.iwaservice.classloadout.resupply.ThrowableResupplyItem;
-import uk.iwaservice.classloadout.resupply.ThrownAmmoPackEntity;
-import uk.iwaservice.classloadout.resupply.ThrownHealthPackEntity;
 
 public final class ModRegistry {
 
@@ -95,7 +89,7 @@ public final class ModRegistry {
             "ammo_pack",
             () -> EntityType.Builder.<AmmoPackEntity>of(AmmoPackEntity::new, MobCategory.MISC)
                     .sized(0.5f, 0.5f)
-                    .clientTrackingRange(10)
+                    .clientTrackingRange(16)
                     .updateInterval(20)
                     .fireImmune()
                     .build("ammo_pack"));
@@ -103,48 +97,6 @@ public final class ModRegistry {
             () -> new ResupplyPackPlacerItem(new Item.Properties(), AMMO_PACK));
     public static final DeferredHolder<Item, AmmoDropItem> AMMO_DROP_ITEM = ITEMS.register("ammo_drop",
             () -> new AmmoDropItem(new Item.Properties()));
-
-    // --- thrown resupply packs (snowball-style, weaker - see AbstractThrownResupplyEntity) ---
-
-    public static final DeferredHolder<EntityType<?>, EntityType<ThrownHealthPackEntity>> THROWN_HEALTH_PACK = ENTITY_TYPES.register(
-            "thrown_health_pack",
-            () -> EntityType.Builder.<ThrownHealthPackEntity>of(ThrownHealthPackEntity::new, MobCategory.MISC)
-                    .sized(0.25f, 0.25f)
-                    .clientTrackingRange(4)
-                    .updateInterval(10)
-                    .build("thrown_health_pack"));
-    public static final DeferredHolder<Item, ThrowableResupplyItem> THROWN_HEALTH_PACK_ITEM = ITEMS.register("thrown_health_pack",
-            () -> new ThrowableResupplyItem(new Item.Properties().stacksTo(1),
-                    (level, player) -> new ThrownHealthPackEntity(level, player)));
-
-    public static final DeferredHolder<EntityType<?>, EntityType<ThrownAmmoPackEntity>> THROWN_AMMO_PACK = ENTITY_TYPES.register(
-            "thrown_ammo_pack",
-            () -> EntityType.Builder.<ThrownAmmoPackEntity>of(ThrownAmmoPackEntity::new, MobCategory.MISC)
-                    .sized(0.25f, 0.25f)
-                    .clientTrackingRange(4)
-                    .updateInterval(10)
-                    .build("thrown_ammo_pack"));
-    public static final DeferredHolder<Item, ThrowableResupplyItem> THROWN_AMMO_PACK_ITEM = ITEMS.register("thrown_ammo_pack",
-            () -> new ThrowableResupplyItem(new Item.Properties().stacksTo(1),
-                    (level, player) -> new ThrownAmmoPackEntity(level, player)));
-
-    // --- placed cover (right-click to place, high-HP crouch barrier - see CoverEntity) ---
-
-    public static final DeferredHolder<EntityType<?>, EntityType<CoverEntity>> COVER = ENTITY_TYPES.register(
-            "cover",
-            () -> EntityType.Builder.<CoverEntity>of(CoverEntity::new, MobCategory.MISC)
-                    .sized(1.0f, 1.25f)
-                    .clientTrackingRange(10)
-                    .updateInterval(20)
-                    .fireImmune()
-                    .build("cover"));
-    public static final DeferredHolder<Item, CoverPlacerItem> COVER_ITEM = ITEMS.register("cover",
-            () -> new CoverPlacerItem(new Item.Properties()));
-
-    // --- self-heal item (right-click to instantly heal yourself, consumed on use) ---
-
-    public static final DeferredHolder<Item, BandageItem> BANDAGE_ITEM = ITEMS.register("bandage",
-            () -> new BandageItem(new Item.Properties().stacksTo(16)));
 
     public static void register(IEventBus modBus) {
         ITEMS.register(modBus);

@@ -6,6 +6,7 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import uk.iwaservice.classloadout.client.GuiBlurFix;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
@@ -82,6 +83,11 @@ public class GuardSpawnerEditorScreen extends Screen {
     private EditBox delayBox;
     private EditBox search;
 
+    private static final int ROW_H = 11;
+    private static final int MAX_CANDIDATES = 6;
+    private static List<String> allEntityIds;
+    private final List<String> entityCandidates = new ArrayList<>();
+
     private int panelWidth;
     private int panelLeft;
     private int panelTop;
@@ -122,7 +128,9 @@ public class GuardSpawnerEditorScreen extends Screen {
         entityTypeBox = new EditBox(this.font, panelLeft + PAD, fieldsY, fieldWidth, FIELD_H,
                 Component.translatable("classloadout.gui.guardspawner_entity_type"));
         entityTypeBox.setHint(Component.translatable("classloadout.gui.guardspawner_entity_type"));
+        entityTypeBox.setResponder(s -> refreshEntityCandidates());
         entityTypeBox.setValue(previousEntityType);
+        refreshEntityCandidates();
         addRenderableWidget(entityTypeBox);
 
         String previousDelay = delayBox != null ? delayBox.getValue() : Integer.toString(delaySeconds);
@@ -232,8 +240,65 @@ public class GuardSpawnerEditorScreen extends Screen {
         return index < shown.size() ? index : -1;
     }
 
+    private void refreshEntityCandidates() {
+        entityCandidates.clear();
+        if (allEntityIds == null) {
+            allEntityIds = BuiltInRegistries.ENTITY_TYPE.keySet().stream().map(ResourceLocation::toString).sorted().toList();
+        }
+        String cur = entityTypeBox.getValue().trim().toLowerCase();
+        if (!cur.isEmpty()) {
+            List<String> prefix = new ArrayList<>();
+            List<String> other = new ArrayList<>();
+            for (String id : allEntityIds) {
+                if (id.equals(cur)) {
+                    continue;
+                }
+                if (id.startsWith(cur) || id.substring(id.indexOf(':') + 1).startsWith(cur)) {
+                    prefix.add(id);
+                } else if (id.contains(cur)) {
+                    other.add(id);
+                }
+            }
+            entityCandidates.addAll(prefix);
+            entityCandidates.addAll(other);
+            while (entityCandidates.size() > MAX_CANDIDATES) {
+                entityCandidates.remove(entityCandidates.size() - 1);
+            }
+        }
+        boolean ghost = !entityCandidates.isEmpty() && entityCandidates.get(0).startsWith(cur);
+        entityTypeBox.setSuggestion(ghost ? entityCandidates.get(0).substring(cur.length()) : null);
+    }
+
+    private boolean dropdownVisible() {
+        return entityTypeBox.isFocused() && !entityCandidates.isEmpty();
+    }
+
+    private int entityRowAt(double mx, double my) {
+        if (!dropdownVisible()) {
+            return -1;
+        }
+        int top = entityTypeBox.getY() + entityTypeBox.getHeight() + 1;
+        if (mx < entityTypeBox.getX() || mx >= entityTypeBox.getX() + entityTypeBox.getWidth() || my < top) {
+            return -1;
+        }
+        int i = (int) ((my - top) / ROW_H);
+        return i < entityCandidates.size() ? i : -1;
+    }
+
+    private void pickEntity(String id) {
+        entityTypeBox.setValue(id);
+        entityTypeBox.moveCursorToEnd(false);
+    }
+
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        int row = entityRowAt(mouseX, mouseY);
+        if (row >= 0) {
+            pickEntity(entityCandidates.get(row));
+            setFocused(entityTypeBox);
+            entityTypeBox.setFocused(true);
+            return true;
+        }
         if (HotbarBar.mouseClicked(minecraft, mouseX, mouseY)) {
             return true;
         }
@@ -263,6 +328,13 @@ public class GuardSpawnerEditorScreen extends Screen {
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (keyCode == 258 && entityTypeBox.isFocused() && !entityCandidates.isEmpty()) {
+            String cur = entityTypeBox.getValue().trim().toLowerCase();
+            if (!cur.isEmpty() && entityCandidates.get(0).startsWith(cur)) {
+                pickEntity(entityCandidates.get(0));
+                return true;
+            }
+        }
         if (!search.isFocused() && !entityTypeBox.isFocused() && !delayBox.isFocused()
                 && HotbarBar.keyPressed(minecraft, keyCode, scanCode)) {
             return true;
@@ -347,6 +419,26 @@ public class GuardSpawnerEditorScreen extends Screen {
         }
 
         HotbarBar.render(graphics, this.minecraft);
+
+        if (dropdownVisible()) {
+            int dx = entityTypeBox.getX();
+            int dy = entityTypeBox.getY() + entityTypeBox.getHeight() + 1;
+            int dw = entityTypeBox.getWidth();
+            int hover = entityRowAt(mouseX, mouseY);
+            graphics.pose().pushPose();
+            graphics.pose().translate(0, 0, 400);
+            graphics.fill(dx - 1, dy - 1, dx + dw + 1, dy + entityCandidates.size() * ROW_H + 1, COLOR_OUTLINE);
+            graphics.fill(dx, dy, dx + dw, dy + entityCandidates.size() * ROW_H, 0xF0202020);
+            for (int i = 0; i < entityCandidates.size(); i++) {
+                int ry = dy + i * ROW_H;
+                if (i == hover) {
+                    graphics.fill(dx, ry, dx + dw, ry + ROW_H, 0x20FFFFFF);
+                }
+                graphics.drawString(this.font, this.font.plainSubstrByWidth(entityCandidates.get(i), dw - 4), dx + 2, ry + 1,
+                        i == hover ? 0xFFFFFFFF : 0xFFAAAAAA);
+            }
+            graphics.pose().popPose();
+        }
     }
 
     @Override

@@ -51,6 +51,7 @@ public class GuardSpawnerTemplateScreen extends Screen {
     private final List<GuardSpawnerTemplate> templates;
     private final List<Row> rows = new ArrayList<>();
     private EditBox nameBox;
+    private int scrollOffset;
 
     private int panelWidth;
     private int panelLeft;
@@ -78,10 +79,12 @@ public class GuardSpawnerTemplateScreen extends Screen {
         panelTop = (this.height - panelHeight) / 2;
 
         rows.clear();
+        int maxScroll = Math.max(0, templates.size() - MAX_ROWS);
+        scrollOffset = Math.max(0, Math.min(scrollOffset, maxScroll));
         int y = panelTop + HEADER_H + PAD;
         int shown = Math.min(templates.size(), MAX_ROWS);
         int btnW = 56;
-        for (int i = 0; i < shown; i++) {
+        for (int i = scrollOffset; i < scrollOffset + shown; i++) {
             GuardSpawnerTemplate template = templates.get(i);
             rows.add(new Row(template, y));
             int bx = panelLeft + panelWidth - PAD - 2 * btnW;
@@ -179,7 +182,30 @@ public class GuardSpawnerTemplateScreen extends Screen {
             graphics.drawString(this.font, trim(row.template().name(), 16), l + PAD, row.y() + 5, COLOR_TEXT);
         }
 
+        if (templates.size() > MAX_ROWS && !rows.isEmpty()) {
+            int trackTop = rows.get(0).y();
+            int trackH = MAX_ROWS * ROW_H;
+            int thumbH = Math.max(8, trackH * MAX_ROWS / templates.size());
+            int thumbY = trackTop + (trackH - thumbH) * scrollOffset / (templates.size() - MAX_ROWS);
+            int tx = panelLeft + panelWidth - 4;
+            graphics.fill(tx, trackTop, tx + 2, trackTop + trackH, 0x40FFFFFF);
+            graphics.fill(tx, thumbY, tx + 2, thumbY + thumbH, 0xB0FFFFFF);
+        }
+
         super.render(graphics, mouseX, mouseY, partialTick);
+    }
+
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (templates.size() > MAX_ROWS) {
+            int next = Math.max(0, Math.min(scrollOffset - (int) Math.signum(scrollY), templates.size() - MAX_ROWS));
+            if (next != scrollOffset) {
+                scrollOffset = next;
+                this.init(this.minecraft, this.width, this.height);
+            }
+            return true;
+        }
+        return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
     }
 
     private static String trim(String s, int max) {

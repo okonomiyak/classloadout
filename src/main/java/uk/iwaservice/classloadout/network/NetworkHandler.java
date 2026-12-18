@@ -14,7 +14,7 @@ import uk.iwaservice.classloadout.client.ClientPacketHandler;
  */
 public final class NetworkHandler {
 
-    private static final String PROTOCOL_VERSION = "1";
+    private static final String PROTOCOL_VERSION = "2";
 
     public static void register(RegisterPayloadHandlersEvent event) {
         PayloadRegistrar registrar = event.registrar(PROTOCOL_VERSION);
@@ -37,6 +37,8 @@ public final class NetworkHandler {
                 (msg, ctx) -> ClientPacketHandler.handleOpenForceLoadoutEditor());
         registrar.playToClient(OpenPriceEditorPacket.TYPE, OpenPriceEditorPacket.STREAM_CODEC,
                 (msg, ctx) -> ClientPacketHandler.handleOpenPriceEditor());
+        registrar.playToClient(OpenLoadoutScreenPacket.TYPE, OpenLoadoutScreenPacket.STREAM_CODEC,
+                (msg, ctx) -> ClientPacketHandler.handleOpenLoadoutScreen(true, msg.ammoBox()));
     }
 
     public static void sendLoadoutSync(ServerPlayer player, LoadoutSyncPacket packet) {
@@ -77,6 +79,10 @@ public final class NetworkHandler {
 
     public static void sendOpenPriceEditor(ServerPlayer player) {
         PacketDistributor.sendToPlayer(player, new OpenPriceEditorPacket());
+    }
+
+    public static void sendOpenLoadoutScreen(ServerPlayer player, boolean ammoBox) {
+        PacketDistributor.sendToPlayer(player, new OpenLoadoutScreenPacket(ammoBox));
     }
 
     private NetworkHandler() {}

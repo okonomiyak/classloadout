@@ -31,17 +31,12 @@ public class ClassLoadoutMod {
     private void registerAttributes(net.neoforged.neoforge.event.entity.EntityAttributeCreationEvent event) {
         event.put(ModRegistry.HEALTH_PACK.get(), uk.iwaservice.classloadout.resupply.AbstractResupplyPackEntity.createAttributes().build());
         event.put(ModRegistry.AMMO_PACK.get(), uk.iwaservice.classloadout.resupply.AbstractResupplyPackEntity.createAttributes().build());
-        event.put(ModRegistry.COVER.get(), uk.iwaservice.classloadout.cover.CoverEntity.createAttributes().build());
     }
 
     private void buildCreativeTabs(net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent event) {
         if (event.getTabKey() == net.minecraft.world.item.CreativeModeTabs.COMBAT) {
             event.accept(ModRegistry.HEALTH_PACK_ITEM.get());
             event.accept(ModRegistry.AMMO_PACK_ITEM.get());
-            event.accept(ModRegistry.THROWN_HEALTH_PACK_ITEM.get());
-            event.accept(ModRegistry.THROWN_AMMO_PACK_ITEM.get());
-            event.accept(ModRegistry.COVER_ITEM.get());
-            event.accept(ModRegistry.BANDAGE_ITEM.get());
         } else if (event.getTabKey() == net.minecraft.world.item.CreativeModeTabs.FUNCTIONAL_BLOCKS) {
             event.accept(ModRegistry.LOADOUT_STATION_ITEM.get());
             event.accept(ModRegistry.LOADOUT_LOCKER_ITEM.get());

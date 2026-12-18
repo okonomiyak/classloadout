@@ -1,6 +1,5 @@
 package uk.iwaservice.classloadout;
 
-import net.minecraft.client.renderer.entity.ThrownItemRenderer;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -17,10 +16,6 @@ public final class ClientModEvents {
                 ctx -> new ResupplyPackRenderer<>(ctx, ModRegistry.HEALTH_PACK_ITEM));
         event.registerEntityRenderer(ModRegistry.AMMO_PACK.get(),
                 ctx -> new ResupplyPackRenderer<>(ctx, ModRegistry.AMMO_PACK_ITEM));
-        event.registerEntityRenderer(ModRegistry.THROWN_HEALTH_PACK.get(), ThrownItemRenderer::new);
-        event.registerEntityRenderer(ModRegistry.THROWN_AMMO_PACK.get(), ThrownItemRenderer::new);
-        event.registerEntityRenderer(ModRegistry.COVER.get(),
-                ctx -> new ResupplyPackRenderer<>(ctx, ModRegistry.COVER_ITEM));
     }
 
     private ClientModEvents() {}

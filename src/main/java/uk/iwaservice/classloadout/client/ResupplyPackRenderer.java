@@ -3,6 +3,11 @@ package uk.iwaservice.classloadout.client;
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.blockentity.BeaconRenderer;
+import net.minecraft.client.renderer.culling.Frustum;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.world.scores.Team;
+import uk.iwaservice.classloadout.resupply.AmmoPackEntity;
 import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.client.renderer.entity.EntityRendererProvider;
 import net.minecraft.client.renderer.texture.OverlayTexture;
@@ -20,9 +25,7 @@ import net.neoforged.neoforge.registries.DeferredHolder;
  * standard nametag/hurt-flash from {@link EntityRenderer}. The item's model
  * is a full Blockbench box (see {@code models/item/health_pack.json} /
  * {@code ammo_pack.json}), not a flat icon, so this renders as a real 3D
- * prop sitting on the ground rather than a floating icon. Generic over any
- * placed entity that should render this way - shared by the resupply packs
- * and {@code CoverEntity} alike; only the item differs.
+ * prop sitting on the ground rather than a floating icon. Shared by both resupply packs; only the item differs.
  *
  * <p>{@code ItemRenderer.render(...)} unconditionally re-translates by
  * (-0.5,-0.5,-0.5) to center a [0,1]-space item/block model on the render
@@ -51,6 +54,9 @@ public class ResupplyPackRenderer<T extends Entity> extends EntityRenderer<T> {
     public void render(T entity, float entityYaw, float partialTicks,
                        PoseStack poseStack, MultiBufferSource buffer, int packedLight) {
         poseStack.pushPose();
+        if (entity instanceof AmmoPackEntity ammo && ammo.isLarge()) {
+            poseStack.scale(AmmoPackEntity.LARGE_SCALE, AmmoPackEntity.LARGE_SCALE, AmmoPackEntity.LARGE_SCALE);
+        }
         poseStack.translate(0.0, 0.5, 0.0);
 
         ItemStack stack = new ItemStack(item.get());
@@ -58,6 +64,42 @@ public class ResupplyPackRenderer<T extends Entity> extends EntityRenderer<T> {
                 packedLight, OverlayTexture.NO_OVERLAY, poseStack, buffer, entity.level(), entity.getId());
         poseStack.popPose();
 
+        Integer beamRgb = beaconColor(entity);
+        if (beamRgb != null) {
+            int rgb = beamRgb;
+            poseStack.pushPose();
+            poseStack.translate(-0.5, 0.0, -0.5); // renderBeaconBeam centers on a block's (0.5, 0.5)
+            BeaconRenderer.renderBeaconBeam(poseStack, buffer, BeaconRenderer.BEAM_LOCATION, partialTicks, 1.0f,
+                    entity.level().getGameTime(), 0, 256, 0xFF000000 | rgb, 0.2f, 0.25f);
+            poseStack.popPose();
+        }
+
         super.render(entity, entityYaw, partialTicks, poseStack, buffer, packedLight);
+    }
+
+    @Override
+    public boolean shouldRender(T entity, Frustum frustum, double camX, double camY, double camZ) {
+        return beaconColor(entity) != null || super.shouldRender(entity, frustum, camX, camY, camZ);
+    }
+
+    /** Beam RGB if the local player should see this ammo pack's beacon (team color, white if none), else null. */
+    private static Integer beaconColor(Entity entity) {
+        if (!(entity instanceof AmmoPackEntity ammo) || ammo.getBeaconViewer().isEmpty()) {
+            return null;
+        }
+        LocalPlayer me = Minecraft.getInstance().player;
+        if (me == null) {
+            return null;
+        }
+        String viewer = ammo.getBeaconViewer();
+        Team team = me.getTeam();
+        if (viewer.equals("@" + me.getScoreboardName())) {
+            return 0xFFFFFF;
+        }
+        if (team == null || !viewer.equals(team.getName())) {
+            return null;
+        }
+        Integer c = team.getColor().getColor();
+        return c != null ? c : 0xFFFFFF;
     }
 }

@@ -94,7 +94,11 @@ public final class ClientPacketHandler {
     }
 
     public static void handleOpenLoadoutScreen(boolean immediate) {
-        Minecraft.getInstance().setScreen(new LoadoutScreen(null, immediate));
+        handleOpenLoadoutScreen(immediate, false);
+    }
+
+    public static void handleOpenLoadoutScreen(boolean immediate, boolean ammoBox) {
+        Minecraft.getInstance().setScreen(new LoadoutScreen(null, immediate, ammoBox));
     }
 
     private ClientPacketHandler() {}

@@ -12,6 +12,16 @@ public class HealthPackEntity extends AbstractResupplyPackEntity {
     }
 
     @Override
+    protected int lifetimeSeconds() {
+        return Config.HEALTH_PACK_LIFETIME_SECONDS.get();
+    }
+
+    @Override
+    protected int scanIntervalTicks() {
+        return Config.HEALTH_PACK_INTERVAL_TICKS.get();
+    }
+
+    @Override
     protected void applyEffect(ServerPlayer player) {
         ResupplyEffects.heal(player, Config.RESUPPLY_HEALTH_PER_TICK.get());
     }

@@ -1,6 +1,0 @@
-{
-  "parent": "minecraft:item/generated",
-  "textures": {
-    "layer0": "classloadout:item/thrown_health_pack"
-  }
-}

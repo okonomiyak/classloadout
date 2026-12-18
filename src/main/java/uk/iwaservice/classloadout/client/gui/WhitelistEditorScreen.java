@@ -139,6 +139,8 @@ public class WhitelistEditorScreen extends Screen {
         if (allItems.isEmpty()) {
             allItems = ItemCatalog.all();
         }
+        addRenderableWidget(Button.builder(Component.translatable("classloadout.gui.reload"), b -> reload())
+                .bounds(panelLeft + panelWidth - PAD - 50, panelTop + (HEADER_H - 16) / 2, 50, 16).build());
 
         int tabWidth = (panelWidth - 2 * PAD) / LoadoutSlot.values().length;
         int tabY = panelTop + HEADER_H + 4;
@@ -205,8 +207,13 @@ public class WhitelistEditorScreen extends Screen {
     @Override
     public void tick() {
         if (dataRevision != LoadoutClientData.getRevision()) {
-            this.init(this.minecraft, this.width, this.height);
+            reload();
         }
+    }
+
+    private void reload() {
+        allItems = ItemCatalog.all();
+        this.init(this.minecraft, this.width, this.height);
     }
 
     private void selectSlot(LoadoutSlot slot) {

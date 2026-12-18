@@ -10,6 +10,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.item.ItemStack;
+import uk.iwaservice.classloadout.ItemResolver;
 import uk.iwaservice.classloadout.client.LoadoutClientData;
 import uk.iwaservice.classloadout.loadout.LoadoutSlot;
 import uk.iwaservice.classloadout.network.LoadoutSyncPacket;
@@ -79,6 +80,8 @@ public class LoadoutScreen extends Screen {
     private final Screen returnTo;
     /** True (the regular loadout station / death screen): changes equip into the hotbar right away. False (the deferred loadout locker): only the saved data changes, taking effect on the next respawn. */
     private final boolean immediate;
+    /** Opened via a placed ammo box: every command gets " ammobox" appended and slots holding the box are untouchable. */
+    private final boolean ammoBox;
     private final List<Card> cards = new ArrayList<>();
     private final List<Hit> tabHits = new ArrayList<>();
     /** Cards + list rows (the small "#"/"x" targets come first so they win over a row's apply hit). */
@@ -102,9 +105,15 @@ public class LoadoutScreen extends Screen {
     }
 
     public LoadoutScreen(Screen returnTo, boolean immediate) {
-        super(Component.translatable(immediate ? "classloadout.gui.loadout_title" : "classloadout.gui.loadout_title_deferred"));
+        this(returnTo, immediate, false);
+    }
+
+    public LoadoutScreen(Screen returnTo, boolean immediate, boolean ammoBox) {
+        super(Component.translatable(ammoBox ? "classloadout.gui.loadout_title_ammo_box"
+                : immediate ? "classloadout.gui.loadout_title" : "classloadout.gui.loadout_title_deferred"));
         this.returnTo = returnTo;
         this.immediate = immediate;
+        this.ammoBox = ammoBox;
     }
 
     @Override
@@ -145,16 +154,25 @@ public class LoadoutScreen extends Screen {
         }
         // Picker is unrestricted (full catalog, purchase gate included) while an OP has temporarily disabled whitelist enforcement - see LoadoutManager#isWhitelistEnabled.
         for (Card c : cards) {
+            if (ammoBox && isAmmoBoxSlot(c.slot())) {
+                continue; // disabled: this slot holds the ammo box
+            }
             hits.add(new Hit(c.x(), c.y(), c.w(), c.h(), () -> minecraft.setScreen(new ItemPickerScreen(this,
                     loc -> command("class assign " + c.slot().key() + " " + loc),
                     LoadoutClientData.isWhitelistEnabled() ? purchasable(LoadoutClientData.getWhitelist(c.slot())) : null))));
         }
 
-        // Shop / Unselect / Close, right of the armor row.
+        // [Resupply (ammo box only)] / Shop / Unselect / Close, right of the armor row.
+        int btnCount = ammoBox ? 4 : 3;
         int btnLeft = cx + 4 * (ARMOR + GAP) + 4;
-        int btnW = Math.max(36, Math.min(60, (cx + cardsW - btnLeft - 2 * GAP) / 3));
+        int btnW = Math.max(36, Math.min(60, (cx + cardsW - btnLeft - (btnCount - 1) * GAP) / btnCount));
         int btnX = cx + cardsW - 3 * btnW - 2 * GAP;
         int btnY = ay + (ARMOR - 20) / 2;
+        if (ammoBox) {
+            // Re-equips the unchanged loadout - the re-equip's ammo grant is the resupply.
+            addRenderableWidget(new FlatButton(Component.translatable("classloadout.gui.ammo_box_keep"),
+                    b -> { command("class resupply"); minecraft.setScreen(returnTo); }, btnX - btnW - GAP, btnY, btnW, 20));
+        }
         addRenderableWidget(new FlatButton(Component.translatable("classloadout.gui.shop_button"),
                 b -> minecraft.setScreen(new ShopScreen(this)), btnX, btnY, btnW, 20));
         addRenderableWidget(new FlatButton(Component.translatable("classloadout.gui.class_unselect"),
@@ -274,8 +292,12 @@ public class LoadoutScreen extends Screen {
 
     private void command(String cmd) {
         if (minecraft != null && minecraft.player != null) {
-            minecraft.player.connection.sendCommand(immediate ? cmd : cmd + " defer");
+            minecraft.player.connection.sendCommand(ammoBox ? cmd + " ammobox" : immediate ? cmd : cmd + " defer");
         }
+    }
+
+    private static boolean isAmmoBoxSlot(LoadoutSlot slot) {
+        return ItemResolver.isAmmoBox(locFor(LoadoutClientData.getPersonal(), slot), LoadoutClientData.getItemVariants());
     }
 
     /** Same as {@link #command}, but without the immediate/defer suffixing - for commands with no such variant (e.g. {@code /class mypreset delete}, which doesn't equip anything). */
