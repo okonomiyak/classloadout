@@ -101,5 +101,9 @@ public final class ClientPacketHandler {
         Minecraft.getInstance().setScreen(new LoadoutScreen(null, immediate, ammoBox));
     }
 
+    public static void handleAmmoBoxWaypoint(uk.iwaservice.classloadout.network.AmmoBoxWaypointPacket msg) {
+        uk.iwaservice.classloadout.compat.JourneyMapCompat.ammoBox(msg.id(), msg.add(), msg.dimension(), msg.pos(), msg.color());
+    }
+
     private ClientPacketHandler() {}
 }

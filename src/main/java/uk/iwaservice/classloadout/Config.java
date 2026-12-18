@@ -15,7 +15,7 @@ public final class Config {
     public static final ModConfigSpec.IntValue PACK_LIFETIME_SECONDS;
     public static final ModConfigSpec.IntValue HEALTH_PACK_LIFETIME_SECONDS;
     public static final ModConfigSpec.IntValue MAX_ACTIVE_PACKS_PER_PLAYER;
-    public static final ModConfigSpec.BooleanValue AMMO_PACK_TEAM_BEACON;
+    public static final ModConfigSpec.BooleanValue AMMO_PACK_TEAM_WAYPOINT;
     public static final ModConfigSpec.BooleanValue AMMO_PACK_LARGE;
 
 
@@ -61,10 +61,10 @@ public final class Config {
         MAX_ACTIVE_PACKS_PER_PLAYER = b
                 .comment("Maximum resupply packs a single player may have active at once.")
                 .defineInRange("maxActivePacksPerPlayer", 1, 1, 20);
-        AMMO_PACK_TEAM_BEACON = b
-                .comment("If true, a placed ammo pack shows a beacon beam (in the team's color) to the placer's",
-                        "vanilla team only - or just to the placer if they have no team.")
-                .define("ammoPackTeamBeacon", false);
+        AMMO_PACK_TEAM_WAYPOINT = b
+                .comment("If true, a placed ammo pack appears as a JourneyMap waypoint (in the team's color) for the",
+                        "placer's vanilla team only - or just the placer if they have no team. Needs JourneyMap on the client.")
+                .define("ammoPackTeamWaypoint", false);
         AMMO_PACK_LARGE = b
                 .comment("If true, a placed ammo pack is twice the size (model and hitbox).")
                 .define("ammoPackLarge", false);

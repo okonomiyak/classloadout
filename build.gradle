@@ -57,6 +57,9 @@ neoForge {
 
 repositories {
     maven { url = 'https://api.modrinth.com/maven'; content { includeGroup 'maven.modrinth' } }
+    // JourneyMap API v2 (ammo box waypoints, soft dependency)
+    maven { name = 'JourneyMapNew'; url = 'https://maven.blamejared.com' }
+    maven { name = 'JourneyMap'; url = 'https://jm.gserv.me/repository/maven-public/' }
     // Dev-runtime-only test mods for the item picker (TACZ/SuperbWarfare namespaces).
     maven {
         name = 'CurseMaven'
@@ -71,6 +74,10 @@ repositories {
 }
 
 dependencies {
+    // JourneyMap: compile-time only soft dependency (ammo box waypoints), plus a dev-runtime copy for testing.
+    compileOnly 'info.journeymap:journeymap-api-neoforge:2.0.0-1.21.1'
+    runtimeOnly 'curse.maven:journeymap-32274:8523102'
+    runtimeOnly 'curse.maven:common-network-806044:7087488'
     // Dev-runtime-only: Item Zoomer (+ its required deps) to check the ItemZoomerCompat zoom in the GUIs.
     runtimeOnly 'maven.modrinth:itemzoomer:mNnFYWRV'
     runtimeOnly 'maven.modrinth:architectury-api:xGfBrBzj'

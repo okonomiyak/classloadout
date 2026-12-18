@@ -150,7 +150,7 @@ Two placeable items, `classloadout:health_pack` and `classloadout:ammo_pack` - l
 - `resupply.packLifetimeSeconds` (default 20) - seconds before a placed ammo pack self-destructs
 - `resupply.healthPackLifetimeSeconds` (default 10) - same, for the health pack
 - `resupply.maxActivePacksPerPlayer` (default 1) - active packs (health + ammo combined) a player may have at once
-- `resupply.ammoPackTeamBeacon` (default false) - a placed ammo pack shows a beacon beam in the team color, visible only to the placer's vanilla team (or just the placer if teamless)
+- `resupply.ammoPackTeamWaypoint` (default false) - a placed ammo pack appears as a JourneyMap waypoint in the team color, only for the placer's vanilla team (or just the placer if teamless); needs JourneyMap on the client
 - `resupply.ammoPackLarge` (default false) - a placed ammo pack is twice the size (model and hitbox)
 - `death.clearInventoryOnDeath` (default true) - wipe the whole inventory on respawn except protected items; see [Death Behavior](#death-behavior)
 - `hammer.hammerAoeRadius` (default 1) - cube radius around a hammer-broken whitelisted block that also breaks; 0 disables the area effect. See [Hammer Area-of-Effect](#hammer-area-of-effect)

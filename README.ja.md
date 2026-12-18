@@ -150,7 +150,7 @@ GNU General Public License v3.0 (GPL-3.0-only)。全文は [`LICENSE`](LICENSE) 
 - `resupply.packLifetimeSeconds`(既定20) — 弾薬パックの設置から自然消滅までの秒数
 - `resupply.healthPackLifetimeSeconds`(既定10) — 回復パックの設置から自然消滅までの秒数
 - `resupply.maxActivePacksPerPlayer`(既定1) — 1人が同時に持てる上限(回復+弾薬合算)
-- `resupply.ammoPackTeamBeacon`(既定false) — 設置した弾薬パックからチーム色のビーコンの光が出る。見えるのは設置者のバニラチームだけ(チーム無しなら設置者本人だけ)
+- `resupply.ammoPackTeamWaypoint`(既定false) — 設置した弾薬パックをチーム色のJourneyMapウェイポイントとして表示する。見えるのは設置者のバニラチームだけ(チーム無しなら設置者本人だけ)。クライアントにJourneyMapが必要
 - `resupply.ammoPackLarge`(既定false) — 設置した弾薬パックを2倍の大きさにする(見た目と当たり判定)
 - `death.clearInventoryOnDeath`(既定true) — リスポーン時に除外アイテムを除くインベントリ全体をクリアする。詳細は[死亡時の挙動](#死亡時の挙動)参照
 - `hammer.hammerAoeRadius`(既定1) — ハンマーでホワイトリスト登録ブロックを破壊した際、一緒に破壊される立方体半径。0で範囲効果を無効化。詳細は[ハンマー範囲破壊](#ハンマー範囲破壊)参照

@@ -3,10 +3,6 @@ package uk.iwaservice.classloadout.client;
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.MultiBufferSource;
-import net.minecraft.client.renderer.blockentity.BeaconRenderer;
-import net.minecraft.client.renderer.culling.Frustum;
-import net.minecraft.client.player.LocalPlayer;
-import net.minecraft.world.scores.Team;
 import uk.iwaservice.classloadout.resupply.AmmoPackEntity;
 import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.client.renderer.entity.EntityRendererProvider;
@@ -64,42 +60,6 @@ public class ResupplyPackRenderer<T extends Entity> extends EntityRenderer<T> {
                 packedLight, OverlayTexture.NO_OVERLAY, poseStack, buffer, entity.level(), entity.getId());
         poseStack.popPose();
 
-        Integer beamRgb = beaconColor(entity);
-        if (beamRgb != null) {
-            int rgb = beamRgb;
-            poseStack.pushPose();
-            poseStack.translate(-0.5, 0.0, -0.5); // renderBeaconBeam centers on a block's (0.5, 0.5)
-            BeaconRenderer.renderBeaconBeam(poseStack, buffer, BeaconRenderer.BEAM_LOCATION, partialTicks, 1.0f,
-                    entity.level().getGameTime(), 0, 256, 0xFF000000 | rgb, 0.2f, 0.25f);
-            poseStack.popPose();
-        }
-
         super.render(entity, entityYaw, partialTicks, poseStack, buffer, packedLight);
-    }
-
-    @Override
-    public boolean shouldRender(T entity, Frustum frustum, double camX, double camY, double camZ) {
-        return beaconColor(entity) != null || super.shouldRender(entity, frustum, camX, camY, camZ);
-    }
-
-    /** Beam RGB if the local player should see this ammo pack's beacon (team color, white if none), else null. */
-    private static Integer beaconColor(Entity entity) {
-        if (!(entity instanceof AmmoPackEntity ammo) || ammo.getBeaconViewer().isEmpty()) {
-            return null;
-        }
-        LocalPlayer me = Minecraft.getInstance().player;
-        if (me == null) {
-            return null;
-        }
-        String viewer = ammo.getBeaconViewer();
-        Team team = me.getTeam();
-        if (viewer.equals("@" + me.getScoreboardName())) {
-            return 0xFFFFFF;
-        }
-        if (team == null || !viewer.equals(team.getName())) {
-            return null;
-        }
-        Integer c = team.getColor().getColor();
-        return c != null ? c : 0xFFFFFF;
     }
 }

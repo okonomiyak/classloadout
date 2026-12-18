@@ -89,7 +89,7 @@ public final class ModRegistry {
             "ammo_pack",
             () -> EntityType.Builder.<AmmoPackEntity>of(AmmoPackEntity::new, MobCategory.MISC)
                     .sized(0.5f, 0.5f)
-                    .clientTrackingRange(16)
+                    .clientTrackingRange(10)
                     .updateInterval(20)
                     .fireImmune()
                     .build("ammo_pack"));

@@ -39,6 +39,8 @@ public final class NetworkHandler {
                 (msg, ctx) -> ClientPacketHandler.handleOpenPriceEditor());
         registrar.playToClient(OpenLoadoutScreenPacket.TYPE, OpenLoadoutScreenPacket.STREAM_CODEC,
                 (msg, ctx) -> ClientPacketHandler.handleOpenLoadoutScreen(true, msg.ammoBox()));
+        registrar.playToClient(AmmoBoxWaypointPacket.TYPE, AmmoBoxWaypointPacket.STREAM_CODEC,
+                (msg, ctx) -> ClientPacketHandler.handleAmmoBoxWaypoint(msg));
     }
 
     public static void sendLoadoutSync(ServerPlayer player, LoadoutSyncPacket packet) {
@@ -83,6 +85,10 @@ public final class NetworkHandler {
 
     public static void sendOpenLoadoutScreen(ServerPlayer player, boolean ammoBox) {
         PacketDistributor.sendToPlayer(player, new OpenLoadoutScreenPacket(ammoBox));
+    }
+
+    public static void sendAmmoBoxWaypoint(ServerPlayer player, AmmoBoxWaypointPacket packet) {
+        PacketDistributor.sendToPlayer(player, packet);
     }
 
     private NetworkHandler() {}
