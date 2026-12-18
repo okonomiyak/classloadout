@@ -74,6 +74,11 @@ public final class NetworkHandler {
                 .decoder(OpenLoadoutScreenPacket::decode)
                 .consumerMainThread(OpenLoadoutScreenPacket::handle)
                 .add();
+        CHANNEL.messageBuilder(AmmoBoxWaypointPacket.class, 10, NetworkDirection.PLAY_TO_CLIENT)
+                .encoder(AmmoBoxWaypointPacket::encode)
+                .decoder(AmmoBoxWaypointPacket::decode)
+                .consumerMainThread(AmmoBoxWaypointPacket::handle)
+                .add();
     }
 
     public static void sendLoadoutSync(ServerPlayer player, LoadoutSyncPacket packet) {
@@ -118,6 +123,10 @@ public final class NetworkHandler {
 
     public static void sendOpenLoadoutScreen(ServerPlayer player, boolean ammoBox) {
         CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new OpenLoadoutScreenPacket(ammoBox));
+    }
+
+    public static void sendAmmoBoxWaypoint(ServerPlayer player, AmmoBoxWaypointPacket packet) {
+        CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), packet);
     }
 
     private NetworkHandler() {}

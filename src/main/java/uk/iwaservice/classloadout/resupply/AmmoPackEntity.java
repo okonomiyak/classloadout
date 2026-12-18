@@ -16,7 +16,9 @@ import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.scores.Team;
 import uk.iwaservice.classloadout.Config;
+import uk.iwaservice.classloadout.network.AmmoBoxWaypointPacket;
 import uk.iwaservice.classloadout.network.NetworkHandler;
 
 import java.util.HashMap;
@@ -43,11 +45,12 @@ public class AmmoPackEntity extends AbstractResupplyPackEntity {
     }
 
     public static final float LARGE_SCALE = 2.0f;
-    /** Who sees the beacon: a team name, "@" + player name for a teamless placer, or "" for none. */
-    private static final EntityDataAccessor<String> DATA_BEACON_VIEWER =
-            SynchedEntityData.defineId(AmmoPackEntity.class, EntityDataSerializers.STRING);
     private static final EntityDataAccessor<Boolean> DATA_LARGE =
             SynchedEntityData.defineId(AmmoPackEntity.class, EntityDataSerializers.BOOLEAN);
+
+    /** Who sees the waypoint: a team name, "@" + player name for a teamless placer, or "" for none. */
+    private String waypointViewer = "";
+    private int waypointColor = 0xFFFFFF;
 
     public AmmoPackEntity(EntityType<? extends AmmoPackEntity> type, Level level) {
         super(type, level);
@@ -56,7 +59,6 @@ public class AmmoPackEntity extends AbstractResupplyPackEntity {
     @Override
     protected void defineSynchedData() {
         super.defineSynchedData();
-        entityData.define(DATA_BEACON_VIEWER, "");
         entityData.define(DATA_LARGE, false);
     }
 
@@ -68,15 +70,13 @@ public class AmmoPackEntity extends AbstractResupplyPackEntity {
 
     /** Reads the config once at placement, so changing it later doesn't affect boxes already placed. */
     public void applyPlacementOptions(ServerPlayer placer) {
-        if (Config.AMMO_PACK_TEAM_BEACON.get()) {
-            entityData.set(DATA_BEACON_VIEWER, placer.getTeam() != null
-                    ? placer.getTeam().getName() : "@" + placer.getScoreboardName());
+        if (Config.AMMO_PACK_TEAM_WAYPOINT.get()) {
+            Team team = placer.getTeam();
+            waypointViewer = team != null ? team.getName() : "@" + placer.getScoreboardName();
+            Integer color = team != null ? team.getColor().getColor() : null;
+            waypointColor = color != null ? color : 0xFFFFFF;
         }
         entityData.set(DATA_LARGE, Config.AMMO_PACK_LARGE.get());
-    }
-
-    public String getBeaconViewer() {
-        return entityData.get(DATA_BEACON_VIEWER);
     }
 
     public boolean isLarge() {
@@ -92,8 +92,36 @@ public class AmmoPackEntity extends AbstractResupplyPackEntity {
     }
 
     @Override
-    public boolean shouldRenderAtSqrDistance(double distanceSq) {
-        return !getBeaconViewer().isEmpty() || super.shouldRenderAtSqrDistance(distanceSq);
+    public void onAddedToWorld() {
+        super.onAddedToWorld();
+        if (!level().isClientSide) {
+            sendWaypoint(true); // also re-sent when the chunk reloads, which is harmless
+        }
+    }
+
+    @Override
+    public void remove(RemovalReason reason) {
+        if (!level().isClientSide && reason.shouldDestroy()) {
+            sendWaypoint(false);
+        }
+        super.remove(reason);
+    }
+
+    // ponytail: sent only to viewers online at placement/chunk load; a later joiner sees it once the chunk reloads.
+    private void sendWaypoint(boolean add) {
+        if (waypointViewer.isEmpty() || getServer() == null) {
+            return;
+        }
+        AmmoBoxWaypointPacket packet = new AmmoBoxWaypointPacket(getUUID(), add,
+                level().dimension().location(), blockPosition(), waypointColor);
+        for (ServerPlayer sp : getServer().getPlayerList().getPlayers()) {
+            boolean sees = waypointViewer.startsWith("@")
+                    ? waypointViewer.equals("@" + sp.getScoreboardName())
+                    : sp.getTeam() != null && sp.getTeam().getName().equals(waypointViewer);
+            if (sees) {
+                NetworkHandler.sendAmmoBoxWaypoint(sp, packet);
+            }
+        }
     }
 
     @Override
@@ -129,7 +157,8 @@ public class AmmoPackEntity extends AbstractResupplyPackEntity {
         ListTag list = new ListTag();
         usedBy.forEach(u -> list.add(NbtUtils.createUUID(u)));
         tag.put("UsedBy", list);
-        tag.putString("BeaconViewer", getBeaconViewer());
+        tag.putString("WaypointViewer", waypointViewer);
+        tag.putInt("WaypointColor", waypointColor);
         tag.putBoolean("Large", isLarge());
     }
 
@@ -137,7 +166,8 @@ public class AmmoPackEntity extends AbstractResupplyPackEntity {
     public void readAdditionalSaveData(CompoundTag tag) {
         super.readAdditionalSaveData(tag);
         usedBy.clear();
-        entityData.set(DATA_BEACON_VIEWER, tag.getString("BeaconViewer"));
+        waypointViewer = tag.getString("WaypointViewer");
+        waypointColor = tag.contains("WaypointColor") ? tag.getInt("WaypointColor") : 0xFFFFFF;
         entityData.set(DATA_LARGE, tag.getBoolean("Large"));
         for (Tag t : tag.getList("UsedBy", Tag.TAG_INT_ARRAY)) {
             usedBy.add(NbtUtils.loadUUID(t));

@@ -57,6 +57,8 @@ legacyForge {
 
 repositories {
     maven { url = 'https://api.modrinth.com/maven'; content { includeGroup 'maven.modrinth' } }
+    // JourneyMap API v1.x for MC 1.20.x (ammo box waypoints, soft dependency)
+    maven { name = 'JourneyMap'; url = 'https://jm.gserv.me/repository/maven-public/' }
     // Dev-runtime-only test mods for the item picker (TACZ/SuperbWarfare namespaces).
     maven {
         name = 'CurseMaven'
@@ -70,6 +72,9 @@ repositories {
 }
 
 dependencies {
+    // JourneyMap: compile-time only soft dependency (ammo box waypoints), plus a remapped dev-runtime copy for testing.
+    compileOnly 'info.journeymap:journeymap-api:1.20-1.9-SNAPSHOT'
+    modRuntimeOnly 'curse.maven:journeymap-32274:5789363'
     // Dev-runtime-only: Item Zoomer (+ its required deps) to check the ItemZoomerCompat zoom in the GUIs.
     modRuntimeOnly 'maven.modrinth:itemzoomer:4CD9Q8rV'
     modRuntimeOnly 'maven.modrinth:architectury-api:1MKTLiiG'

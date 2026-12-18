@@ -194,6 +194,8 @@
   "classloadout.gui.loadout_title_deferred": "ロードアウト(次のリスポーンで反映)",
   "item.classloadout.health_pack": "回復パック",
   "item.classloadout.ammo_pack": "弾薬パック",
+  "entity.classloadout.health_pack": "回復パック",
+  "entity.classloadout.ammo_pack": "弾薬パック",
   "item.classloadout.ammo_drop": "弾薬ドロップ",
   "classloadout.msg.teamkit_set": "チームキット「%2$s」の%1$sを%3$sに設定しました。",
   "classloadout.msg.teamkit_removed": "チームキット「%2$s」から%1$sを削除しました。",

@@ -194,6 +194,8 @@
   "classloadout.gui.loadout_title_deferred": "Loadout (applies on respawn)",
   "item.classloadout.health_pack": "Health Pack",
   "item.classloadout.ammo_pack": "Ammo Pack",
+  "entity.classloadout.health_pack": "Health Pack",
+  "entity.classloadout.ammo_pack": "Ammo Pack",
   "item.classloadout.ammo_drop": "Ammo Drop",
   "classloadout.msg.teamkit_set": "Set %1$s of team kit \"%2$s\" to %3$s.",
   "classloadout.msg.teamkit_removed": "Removed %1$s from team kit \"%2$s\".",
