@@ -23,7 +23,9 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.registries.ForgeRegistries;
+import uk.iwaservice.classloadout.ItemResolver;
 import uk.iwaservice.classloadout.ServerEvents;
+import uk.iwaservice.classloadout.resupply.AmmoPackEntity;
 import uk.iwaservice.classloadout.loadout.ClassDefinition;
 import uk.iwaservice.classloadout.loadout.GuardSpawnerTemplate;
 import uk.iwaservice.classloadout.loadout.LoadoutManager;
@@ -259,23 +261,29 @@ public final class ClassCommand {
                 .then(Commands.literal("assign")
                         .then(Commands.argument("slot", StringArgumentType.word()).suggests(SLOT_KEYS)
                         .then(Commands.argument("item", ResourceLocationArgument.id()).suggests(ASSIGN_ITEMS)
-                                .executes(ctx -> assign(ctx, true))
-                                .then(Commands.literal("defer").executes(ctx -> assign(ctx, false))))))
+                                .executes(ctx -> assign(ctx, true, false))
+                                .then(Commands.literal("defer").executes(ctx -> assign(ctx, false, false)))
+                                .then(Commands.literal("ammobox").executes(ctx -> assign(ctx, true, true))))))
                 .then(Commands.literal("select")
                         .then(Commands.argument("id", UuidArgument.uuid()).suggests(PRESET_IDS)
-                                .executes(ctx -> select(ctx, true))
-                                .then(Commands.literal("defer").executes(ctx -> select(ctx, false)))))
+                                .executes(ctx -> select(ctx, true, false))
+                                .then(Commands.literal("defer").executes(ctx -> select(ctx, false, false)))
+                                .then(Commands.literal("ammobox").executes(ctx -> select(ctx, true, true)))))
+                .then(Commands.literal("resupply")
+                        .then(Commands.literal("ammobox").executes(ctx -> resupply(ctx))))
                 .then(Commands.literal("clear")
-                        .executes(ctx -> clear(ctx, true))
-                        .then(Commands.literal("defer").executes(ctx -> clear(ctx, false))))
+                        .executes(ctx -> clear(ctx, true, false))
+                        .then(Commands.literal("defer").executes(ctx -> clear(ctx, false, false)))
+                        .then(Commands.literal("ammobox").executes(ctx -> clear(ctx, true, true))))
                 .then(Commands.literal("mypreset")
                         .then(Commands.literal("save")
                                 .then(Commands.argument("name", StringArgumentType.greedyString())
                                         .executes(ctx -> myPresetSave(ctx))))
                         .then(Commands.literal("select")
                                 .then(Commands.argument("id", UuidArgument.uuid()).suggests(MY_PRESET_IDS)
-                                        .executes(ctx -> myPresetSelect(ctx, true))
-                                        .then(Commands.literal("defer").executes(ctx -> myPresetSelect(ctx, false)))))
+                                        .executes(ctx -> myPresetSelect(ctx, true, false))
+                                        .then(Commands.literal("defer").executes(ctx -> myPresetSelect(ctx, false, false)))
+                                        .then(Commands.literal("ammobox").executes(ctx -> myPresetSelect(ctx, true, true)))))
                         .then(Commands.literal("delete")
                                 .then(Commands.argument("id", UuidArgument.uuid()).suggests(MY_PRESET_IDS)
                                         .executes(ctx -> myPresetDelete(ctx))))
@@ -285,8 +293,9 @@ public final class ClassCommand {
                         .then(Commands.literal("shared")
                                 .then(Commands.argument("id", UuidArgument.uuid()).suggests(SHARED_PRESET_IDS)
                                         .then(Commands.literal("select")
-                                                .executes(ctx -> myPresetSelectShared(ctx, true))
-                                                .then(Commands.literal("defer").executes(ctx -> myPresetSelectShared(ctx, false))))
+                                                .executes(ctx -> myPresetSelectShared(ctx, true, false))
+                                                .then(Commands.literal("defer").executes(ctx -> myPresetSelectShared(ctx, false, false)))
+                                                .then(Commands.literal("ammobox").executes(ctx -> myPresetSelectShared(ctx, true, true))))
                                         .then(Commands.literal("clear").executes(ctx -> myPresetClearShared(ctx))))))
                 .then(Commands.literal("teamkit")
                         .requires(src -> src.hasPermission(2))
@@ -854,7 +863,7 @@ public final class ClassCommand {
      * only the saved data changes and the hotbar is left alone until the
      * next respawn.
      */
-    private static int assign(CommandContext<CommandSourceStack> ctx, boolean immediate) throws CommandSyntaxException {
+    private static int assign(CommandContext<CommandSourceStack> ctx, boolean immediate, boolean ammoBox) throws CommandSyntaxException {
         ServerPlayer player = ctx.getSource().getPlayerOrException();
         LoadoutSlot slot = parseSlot(ctx);
         if (slot == null) {
@@ -866,6 +875,11 @@ public final class ClassCommand {
             return fail(ctx, "classloadout.msg.slot_locked",
                     Component.translatable("classloadout.gui.slot_" + slot.key()));
         }
+        if (ammoBox && (ItemResolver.isAmmoBox(item, manager.getItemVariants())
+                || ItemResolver.isAmmoBox(manager.getPersonalLoadout(player.getUUID()) == null ? null
+                        : manager.getPersonalLoadout(player.getUUID()).get(slot), manager.getItemVariants()))) {
+            return fail(ctx, "classloadout.msg.ammo_box_slot_locked");
+        }
         if (item != null && !manager.isWhitelisted(slot, item)) {
             return fail(ctx, "classloadout.msg.not_whitelisted", item.toString());
         }
@@ -874,7 +888,7 @@ public final class ClassCommand {
         }
         manager.setSlot(ctx.getSource().getServer(), player, slot, item);
         if (immediate) {
-            ServerEvents.equipLoadout(player);
+            ServerEvents.equipLoadout(player, ammoBox);
         }
         ctx.getSource().sendSuccess(() -> Component.translatable("classloadout.msg.slot_set",
                 Component.translatable("classloadout.gui.slot_" + slot.key())), false);
@@ -887,7 +901,7 @@ public final class ClassCommand {
      * LoadoutManager#isLocked}) keeps its OP-forced value instead of taking the preset's. See
      * {@link #assign} for {@code immediate}.
      */
-    private static int select(CommandContext<CommandSourceStack> ctx, boolean immediate) throws CommandSyntaxException {
+    private static int select(CommandContext<CommandSourceStack> ctx, boolean immediate, boolean ammoBox) throws CommandSyntaxException {
         ServerPlayer player = ctx.getSource().getPlayerOrException();
         UUID id = UuidArgument.getUuid(ctx, "id");
         LoadoutManager manager = LoadoutManager.get(ctx.getSource().getServer());
@@ -895,9 +909,9 @@ public final class ClassCommand {
         if (def == null) {
             return fail(ctx, "classloadout.msg.class_not_found");
         }
-        manager.applyPresetSelfService(ctx.getSource().getServer(), player, id);
+        manager.applyPresetSelfService(ctx.getSource().getServer(), player, id, ammoBox);
         if (immediate) {
-            ServerEvents.equipLoadout(player);
+            ServerEvents.equipLoadout(player, ammoBox);
         }
         ctx.getSource().sendSuccess(() -> Component.translatable("classloadout.msg.preset_applied", def.name()), false);
         return 1;
@@ -1038,12 +1052,24 @@ public final class ClassCommand {
         return kits.size();
     }
 
-    /** Locked slots (see {@code LoadoutManager#isLocked}) keep their OP-forced value instead of being wiped. See {@link #assign} for {@code immediate}. */
-    private static int clear(CommandContext<CommandSourceStack> ctx, boolean immediate) throws CommandSyntaxException {
+    /** Ammo box "keep as is": re-equips the unchanged loadout, whose ammo grants act as the resupply. */
+    private static int resupply(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
         ServerPlayer player = ctx.getSource().getPlayerOrException();
-        LoadoutManager.get(ctx.getSource().getServer()).clearPersonalLoadoutSelfService(ctx.getSource().getServer(), player);
+        if (!AmmoPackEntity.claimResupply(player)) {
+            ctx.getSource().sendFailure(Component.translatable("classloadout.msg.ammo_box_no_session"));
+            return 0;
+        }
+        ServerEvents.equipLoadout(player, true);
+        ctx.getSource().sendSuccess(() -> Component.translatable("classloadout.msg.ammo_box_resupplied"), false);
+        return 1;
+    }
+
+    /** Locked slots (see {@code LoadoutManager#isLocked}) keep their OP-forced value instead of being wiped. See {@link #assign} for {@code immediate}. */
+    private static int clear(CommandContext<CommandSourceStack> ctx, boolean immediate, boolean ammoBox) throws CommandSyntaxException {
+        ServerPlayer player = ctx.getSource().getPlayerOrException();
+        LoadoutManager.get(ctx.getSource().getServer()).clearPersonalLoadoutSelfService(ctx.getSource().getServer(), player, ammoBox);
         if (immediate) {
-            ServerEvents.equipLoadout(player);
+            ServerEvents.equipLoadout(player, ammoBox);
         }
         ctx.getSource().sendSuccess(() -> Component.translatable("classloadout.msg.class_cleared"), false);
         return 1;
@@ -1063,15 +1089,15 @@ public final class ClassCommand {
     }
 
     /** Self-service: applies one of the player's own personal presets. Same {@code immediate}/{@code defer} split as {@link #select}. */
-    private static int myPresetSelect(CommandContext<CommandSourceStack> ctx, boolean immediate) throws CommandSyntaxException {
+    private static int myPresetSelect(CommandContext<CommandSourceStack> ctx, boolean immediate, boolean ammoBox) throws CommandSyntaxException {
         ServerPlayer player = ctx.getSource().getPlayerOrException();
         UUID id = UuidArgument.getUuid(ctx, "id");
         MinecraftServer server = ctx.getSource().getServer();
-        if (!LoadoutManager.get(server).selectPersonalPreset(server, player, id)) {
+        if (!LoadoutManager.get(server).selectPersonalPreset(server, player, id, ammoBox)) {
             return fail(ctx, "classloadout.msg.class_not_found");
         }
         if (immediate) {
-            ServerEvents.equipLoadout(player);
+            ServerEvents.equipLoadout(player, ammoBox);
         }
         ctx.getSource().sendSuccess(() -> Component.translatable("classloadout.msg.mypreset_applied"), false);
         return 1;
@@ -1110,15 +1136,15 @@ public final class ClassCommand {
     }
 
     /** Self-service: applies one of the player's own received shared presets. Same {@code immediate}/{@code defer} split as {@link #select}. */
-    private static int myPresetSelectShared(CommandContext<CommandSourceStack> ctx, boolean immediate) throws CommandSyntaxException {
+    private static int myPresetSelectShared(CommandContext<CommandSourceStack> ctx, boolean immediate, boolean ammoBox) throws CommandSyntaxException {
         ServerPlayer player = ctx.getSource().getPlayerOrException();
         UUID id = UuidArgument.getUuid(ctx, "id");
         MinecraftServer server = ctx.getSource().getServer();
-        if (!LoadoutManager.get(server).selectSharedPreset(server, player, id)) {
+        if (!LoadoutManager.get(server).selectSharedPreset(server, player, id, ammoBox)) {
             return fail(ctx, "classloadout.msg.class_not_found");
         }
         if (immediate) {
-            ServerEvents.equipLoadout(player);
+            ServerEvents.equipLoadout(player, ammoBox);
         }
         ctx.getSource().sendSuccess(() -> Component.translatable("classloadout.msg.mypreset_applied"), false);
         return 1;

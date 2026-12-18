@@ -52,6 +52,9 @@ public class ResupplyPackPlacerItem extends Item {
             return InteractionResult.FAIL;
         }
         pack.setOwner(player.getUUID());
+        if (pack instanceof AmmoPackEntity ammo) {
+            ammo.applyPlacementOptions(player);
+        }
         pack.moveTo(pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5, 0.0f, 0.0f);
         if (!level.addFreshEntity(pack)) {
             return InteractionResult.FAIL;

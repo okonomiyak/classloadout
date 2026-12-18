@@ -53,7 +53,11 @@ final class FlatButton extends Button {
 
     /** Panel fill with corner brackets. */
     static void drawPanel(GuiGraphics g, int x, int y, int w, int h) {
-        g.fill(x, y, x + w, y + h, 0xC0101418);
+        drawPanel(g, x, y, w, h, 0xC0101418);
+    }
+
+    static void drawPanel(GuiGraphics g, int x, int y, int w, int h, int color) {
+        g.fill(x, y, x + w, y + h, color);
         drawBrackets(g, x, y, w, h);
     }
 

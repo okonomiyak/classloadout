@@ -18,8 +18,7 @@ import javax.annotation.Nullable;
 import java.util.UUID;
 
 /**
- * Shared lifecycle for a placed resupply pack (the stronger, right-click
- * counterpart to {@link AbstractThrownResupplyEntity}): no AI, stands where
+ * Shared lifecycle for a placed resupply pack (right-click to place): no AI, stands where
  * placed, periodically scans nearby players for {@link #applyEffect}, and
  * self-discards after {@code packLifetimeSeconds}. Modeled directly on
  * squadtp's {@code RespawnBeaconEntity} - a {@link PathfinderMob} with
@@ -27,8 +26,7 @@ import java.util.UUID;
  * object with combat-based destroy permission" without needing a Block at
  * all (no blockstate/model/loot-table plumbing, just an item texture).
  * Anyone can destroy one (no {@code hurt()} override, just default damage
- * handling) - same reasoning as {@link uk.iwaservice.classloadout.cover.CoverEntity}:
- * it's a placed prop on the battlefield, not personal property.
+ * handling) - it's a placed prop on the battlefield, not personal property.
  */
 public abstract class AbstractResupplyPackEntity extends PathfinderMob {
 
@@ -107,21 +105,43 @@ public abstract class AbstractResupplyPackEntity extends PathfinderMob {
             return;
         }
         ageTicks++;
-        int lifetimeTicks = Config.PACK_LIFETIME_SECONDS.get() * 20;
+        int lifetimeTicks = lifetimeSeconds() * 20;
         if (ageTicks >= lifetimeTicks) {
             discard();
             return;
         }
 
-        int intervalTicks = Config.RESUPPLY_INTERVAL_SECONDS.get() * 20;
+        int intervalTicks = scanIntervalTicks();
         if (intervalTicks <= 0 || ageTicks % intervalTicks != 0) {
             return;
         }
         int radius = Config.RESUPPLY_RADIUS.get();
         AABB area = new AABB(blockPosition()).inflate(radius);
         for (ServerPlayer player : serverLevel.getEntitiesOfClass(ServerPlayer.class, area)) {
-            applyEffect(player);
+            if (isAlly(player)) {
+                applyEffect(player);
+            }
         }
+    }
+
+    protected int lifetimeSeconds() {
+        return Config.PACK_LIFETIME_SECONDS.get();
+    }
+
+    protected int scanIntervalTicks() {
+        return Config.RESUPPLY_INTERVAL_SECONDS.get() * 20;
+    }
+
+    /** Owner always; otherwise allied to the owner. Owner offline or teamless = legacy behaviour (everyone). */
+    protected boolean isAlly(ServerPlayer p) {
+        if (p.getUUID().equals(ownerId)) {
+            return true;
+        }
+        if (ownerId == null || !(level() instanceof ServerLevel sl)) {
+            return true;
+        }
+        ServerPlayer owner = sl.getServer().getPlayerList().getPlayer(ownerId);
+        return owner == null || owner.getTeam() == null || p.isAlliedTo(owner);
     }
 
     @Override

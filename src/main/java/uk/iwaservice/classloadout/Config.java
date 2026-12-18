@@ -10,22 +10,16 @@ public final class Config {
     public static final ForgeConfigSpec.IntValue RESUPPLY_INTERVAL_SECONDS;
     public static final ForgeConfigSpec.IntValue RESUPPLY_HEALTH_PER_TICK;
     public static final ForgeConfigSpec.IntValue RESUPPLY_AMMO_PER_TICK;
+    public static final ForgeConfigSpec.IntValue HEALTH_PACK_INTERVAL_TICKS;
     public static final ForgeConfigSpec.IntValue KILL_AMMO_DROP_AMOUNT;
     public static final ForgeConfigSpec.IntValue PACK_LIFETIME_SECONDS;
+    public static final ForgeConfigSpec.IntValue HEALTH_PACK_LIFETIME_SECONDS;
     public static final ForgeConfigSpec.IntValue MAX_ACTIVE_PACKS_PER_PLAYER;
+    public static final ForgeConfigSpec.BooleanValue AMMO_PACK_TEAM_BEACON;
+    public static final ForgeConfigSpec.BooleanValue AMMO_PACK_LARGE;
 
-    public static final ForgeConfigSpec.IntValue THROW_PACK_RADIUS;
-    public static final ForgeConfigSpec.IntValue THROW_PACK_INTERVAL_SECONDS;
-    public static final ForgeConfigSpec.IntValue THROW_PACK_HEALTH_PER_TICK;
-    public static final ForgeConfigSpec.IntValue THROW_PACK_AMMO_PER_TICK;
-    public static final ForgeConfigSpec.IntValue THROW_PACK_LIFETIME_SECONDS;
-    public static final ForgeConfigSpec.IntValue THROW_COOLDOWN_SECONDS;
 
-    public static final ForgeConfigSpec.IntValue BANDAGE_HEAL_AMOUNT;
 
-    public static final ForgeConfigSpec.IntValue COVER_LIFETIME_SECONDS;
-    public static final ForgeConfigSpec.IntValue MAX_ACTIVE_COVERS_PER_PLAYER;
-    public static final ForgeConfigSpec.IntValue COVER_MAX_HEALTH;
 
     public static final ForgeConfigSpec.BooleanValue CLEAR_INVENTORY_ON_DEATH;
 
@@ -54,63 +48,29 @@ public final class Config {
                         "for TACZ this is the dummy-ammo amount added per tick; for SuperbWarfare it's the",
                         "amount added to each of the 5 ammo pools per tick.")
                 .defineInRange("resupplyAmmoPerTick", 10, 1, 1000);
+        HEALTH_PACK_INTERVAL_TICKS = b
+                .comment("Ticks between heals for a placed health pack (20 = 1s). Heals resupplyHealthPerTick each time.")
+                .defineInRange("healthPackIntervalTicks", 5, 1, 1200);
         KILL_AMMO_DROP_AMOUNT = b
                 .comment("Ammo units restored by picking up the pickup dropped when a player kills another player",
                         "(same units as resupplyAmmoPerTick). 0 disables the drop.")
                 .defineInRange("killAmmoDropAmount", 30, 0, 1000);
         PACK_LIFETIME_SECONDS = b
-                .comment("Seconds a placed resupply pack lasts before it self-destructs.")
+                .comment("Seconds a placed ammo pack lasts before it self-destructs (see healthPackLifetimeSeconds).")
                 .defineInRange("packLifetimeSeconds", 20, 5, 3600);
+        HEALTH_PACK_LIFETIME_SECONDS = b
+                .comment("Seconds a placed health pack lasts before it self-destructs (packLifetimeSeconds covers the ammo pack).")
+                .defineInRange("healthPackLifetimeSeconds", 10, 1, 3600);
         MAX_ACTIVE_PACKS_PER_PLAYER = b
-                .comment("Maximum resupply packs a single player may have active at once. Shared between placed",
-                        "packs and landed thrown packs (see the throwable section below) - they count together.")
+                .comment("Maximum resupply packs a single player may have active at once.")
                 .defineInRange("maxActivePacksPerPlayer", 1, 1, 20);
-        b.pop();
-
-        b.push("throwable");
-        THROW_PACK_RADIUS = b
-                .comment("Radius in blocks for a landed thrown pack. Deliberately smaller than resupplyRadius -",
-                        "throwables are meant to be a weaker, more casual alternative to placing a pack.")
-                .defineInRange("throwPackRadius", 2, 1, 32);
-        THROW_PACK_INTERVAL_SECONDS = b
-                .comment("Seconds between each resupply tick for a landed thrown pack.")
-                .defineInRange("throwPackIntervalSeconds", 3, 1, 60);
-        THROW_PACK_HEALTH_PER_TICK = b
-                .comment("Health points restored per tick by a landed thrown health pack.")
-                .defineInRange("throwPackHealthPerTick", 1, 1, 20);
-        THROW_PACK_AMMO_PER_TICK = b
-                .comment("Ammo units restored per tick by a landed thrown ammo pack (same units as resupplyAmmoPerTick).")
-                .defineInRange("throwPackAmmoPerTick", 5, 1, 1000);
-        THROW_PACK_LIFETIME_SECONDS = b
-                .comment("Seconds a landed thrown pack lasts before it disappears.")
-                .defineInRange("throwPackLifetimeSeconds", 25, 5, 3600);
-        THROW_COOLDOWN_SECONDS = b
-                .comment("Seconds before the same player can throw another pack. The item is not consumed on",
-                        "throw - only this cooldown gates repeated use, matching vanilla's ender pearl cooldown.")
-                .defineInRange("throwCooldownSeconds", 15, 0, 600);
-        b.pop();
-
-        b.push("bandage");
-        BANDAGE_HEAL_AMOUNT = b
-                .comment("Health points (half-hearts) restored instantly by a bandage. Single-use - the item is",
-                        "consumed on use (unless the player is in creative mode). Only usable while missing health.")
-                .defineInRange("bandageHealAmount", 10, 1, 40);
-        b.pop();
-
-        b.push("cover");
-        COVER_LIFETIME_SECONDS = b
-                .comment("Seconds a placed cover (high-HP crouch barrier) lasts before it self-destructs.",
-                        "Much longer than a resupply pack's lifetime by design - it's a defensive structure,",
-                        "not a consumable.")
-                .defineInRange("coverLifetimeSeconds", 600, 5, 7200);
-        MAX_ACTIVE_COVERS_PER_PLAYER = b
-                .comment("Maximum covers a single player may have active at once.")
-                .defineInRange("maxActiveCoversPerPlayer", 2, 1, 20);
-        COVER_MAX_HEALTH = b
-                .comment("Max health of a placed cover. Applied per-instance when it's placed (read from this",
-                        "config, not baked in at mod-load time), capped at 1024 - vanilla's own hard ceiling for",
-                        "the max_health attribute, shared by every entity in the game.")
-                .defineInRange("coverMaxHealth", 1000, 1, 1024);
+        AMMO_PACK_TEAM_BEACON = b
+                .comment("If true, a placed ammo pack shows a beacon beam (in the team's color) to the placer's",
+                        "vanilla team only - or just to the placer if they have no team.")
+                .define("ammoPackTeamBeacon", false);
+        AMMO_PACK_LARGE = b
+                .comment("If true, a placed ammo pack is twice the size (model and hitbox).")
+                .define("ammoPackLarge", false);
         b.pop();
 
         b.push("death");

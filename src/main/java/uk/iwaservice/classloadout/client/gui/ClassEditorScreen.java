@@ -303,7 +303,7 @@ public class ClassEditorScreen extends Screen {
         int t = panelTop;
         int r = l + panelWidth;
         int b = t + panelHeight;
-        FlatButton.drawPanel(graphics, l, t, panelWidth, panelHeight);
+        FlatButton.drawPanel(graphics, l, t, panelWidth, panelHeight, 0xF0101418);
         graphics.fill(l, t + HEADER_H, r, t + HEADER_H + 1, FlatButton.COLOR_CARD_LINE);
         graphics.fill(l + LEFT_W, contentTop - PAD, l + LEFT_W + 1, b, COLOR_OUTLINE);
         graphics.drawString(this.font, this.title, l + PAD, t + 8, FlatButton.COLOR_TEXT_DIM);

@@ -692,18 +692,18 @@ public class LoadoutManager extends SavedData {
     }
 
     /** Same as {@link #applyPreset}, but any slot the player has locked keeps its current (OP-forced) value instead of taking the preset's - see {@link #isLocked}. Used by the self-service {@code /class select}. */
-    public boolean applyPresetSelfService(MinecraftServer server, ServerPlayer player, UUID classId) {
+    public boolean applyPresetSelfService(MinecraftServer server, ServerPlayer player, UUID classId, boolean ammoBox) {
         ClassDefinition def = classes.get(classId);
         if (def == null) {
             return false;
         }
-        applySelfService(server, player, def);
+        applySelfService(server, player, def, ammoBox);
         return true;
     }
 
-    private void applySelfService(MinecraftServer server, ServerPlayer player, ClassDefinition def) {
+    private void applySelfService(MinecraftServer server, ServerPlayer player, ClassDefinition def, boolean ammoBox) {
         PersonalLoadout current = personalLoadouts.getOrDefault(player.getUUID(), PersonalLoadout.EMPTY);
-        personalLoadouts.put(player.getUUID(), keepLockedSlots(player.getUUID(), current, PersonalLoadout.fromClass(def)));
+        personalLoadouts.put(player.getUUID(), keepLockedSlots(player.getUUID(), current, PersonalLoadout.fromClass(def), ammoBox));
         setDirty();
         sendTo(server, player);
     }
@@ -743,13 +743,13 @@ public class LoadoutManager extends SavedData {
     }
 
     /** Same locked-slot handling as {@link #applyPresetSelfService}, but looking the id up in the player's own {@link #personalPresets} instead of the OP-managed {@link #classes} - a player can only ever select their own. */
-    public boolean selectPersonalPreset(MinecraftServer server, ServerPlayer player, UUID id) {
+    public boolean selectPersonalPreset(MinecraftServer server, ServerPlayer player, UUID id, boolean ammoBox) {
         ClassDefinition def = getPersonalPresets(player.getUUID()).stream()
                 .filter(d -> d.id().equals(id)).findFirst().orElse(null);
         if (def == null) {
             return false;
         }
-        applySelfService(server, player, def);
+        applySelfService(server, player, def, ammoBox);
         return true;
     }
 
@@ -800,13 +800,13 @@ public class LoadoutManager extends SavedData {
     }
 
     /** Same locked-slot handling as {@link #applyPresetSelfService}. False (no-op) if the player has no received preset with that id. */
-    public boolean selectSharedPreset(MinecraftServer server, ServerPlayer player, UUID id) {
+    public boolean selectSharedPreset(MinecraftServer server, ServerPlayer player, UUID id, boolean ammoBox) {
         ClassDefinition def = getSharedPresets(player.getUUID()).stream()
                 .filter(d -> d.id().equals(id)).findFirst().orElse(null);
         if (def == null) {
             return false;
         }
-        applySelfService(server, player, def);
+        applySelfService(server, player, def, ammoBox);
         return true;
     }
 
@@ -829,30 +829,45 @@ public class LoadoutManager extends SavedData {
     }
 
     /** Same as {@link #clearPersonalLoadout}, but any slot the player has locked keeps its current (OP-forced) value instead of being wiped - see {@link #isLocked}. Used by the self-service {@code /class clear}. */
-    public void clearPersonalLoadoutSelfService(MinecraftServer server, ServerPlayer player) {
-        Set<LoadoutSlot> locked = lockedSlots.get(player.getUUID());
-        if (locked == null || locked.isEmpty()) {
+    public void clearPersonalLoadoutSelfService(MinecraftServer server, ServerPlayer player, boolean ammoBox) {
+        PersonalLoadout current = personalLoadouts.getOrDefault(player.getUUID(), PersonalLoadout.EMPTY);
+        if (keptSlots(player.getUUID(), current, ammoBox).isEmpty()) {
             clearPersonalLoadout(server, player);
             return;
         }
-        PersonalLoadout current = personalLoadouts.getOrDefault(player.getUUID(), PersonalLoadout.EMPTY);
-        PersonalLoadout cleared = keepLockedSlots(player.getUUID(), current, PersonalLoadout.EMPTY);
+        PersonalLoadout cleared = keepLockedSlots(player.getUUID(), current, PersonalLoadout.EMPTY, ammoBox);
         personalLoadouts.put(player.getUUID(), cleared);
         setDirty();
         sendTo(server, player);
     }
 
     /** Overwrites every locked slot in {@code incoming} with that slot's value from {@code current}, leaving unlocked slots as {@code incoming} set them. */
-    private PersonalLoadout keepLockedSlots(UUID playerId, PersonalLoadout current, PersonalLoadout incoming) {
-        Set<LoadoutSlot> locked = lockedSlots.get(playerId);
-        if (locked == null || locked.isEmpty()) {
-            return incoming;
-        }
+    private PersonalLoadout keepLockedSlots(UUID playerId, PersonalLoadout current, PersonalLoadout incoming, boolean ammoBox) {
         PersonalLoadout result = incoming;
-        for (LoadoutSlot slot : locked) {
+        for (LoadoutSlot slot : keptSlots(playerId, current, ammoBox)) {
             result = result.withSlot(slot, current.get(slot));
         }
         return result;
+    }
+
+    /** Locked slots, plus (when {@code ammoBox}) every slot of {@code current} that holds the placeable ammo box. */
+    private Set<LoadoutSlot> keptSlots(UUID playerId, PersonalLoadout current, boolean ammoBox) {
+        Set<LoadoutSlot> kept = new java.util.HashSet<>(getLockedSlots(playerId));
+        if (ammoBox) {
+            kept.addAll(ammoBoxSlots(current));
+        }
+        return kept;
+    }
+
+    /** Slots of {@code loadout} whose stored id is the placeable ammo box. */
+    public Set<LoadoutSlot> ammoBoxSlots(PersonalLoadout loadout) {
+        Set<LoadoutSlot> r = new java.util.HashSet<>();
+        for (LoadoutSlot slot : LoadoutSlot.values()) {
+            if (uk.iwaservice.classloadout.ItemResolver.isAmmoBox(loadout.get(slot), itemVariants)) {
+                r.add(slot);
+            }
+        }
+        return r;
     }
 
     // --- per-slot locks (OP-forced slots the player can't self-service-change) ---

@@ -300,7 +300,7 @@ public final class ServerEvents {
         // clear and no equip, but the spawn kit still runs.
         if (manager.isLoadoutsEnabled() && manager.getPersonalLoadout(player.getUUID()) != null) {
             if (Config.CLEAR_INVENTORY_ON_DEATH.get()) {
-                clearInventoryExceptProtected(player, manager);
+                clearInventoryExceptProtected(player, manager, false);
             }
             grantAmmoForSlots(player, equipLoadout(player, manager), manager);
         }
@@ -333,17 +333,17 @@ public final class ServerEvents {
      * turned on - if it's off, vanilla already dropped (and permanently lost) everything,
      * protected or not, before this event ever fires.
      */
-    private static void clearInventoryExceptProtected(ServerPlayer player, LoadoutManager manager) {
+    private static void clearInventoryExceptProtected(ServerPlayer player, LoadoutManager manager, boolean keepAmmoBox) {
         Inventory inventory = player.getInventory();
-        clearExceptProtected(inventory.items, manager);
-        clearExceptProtected(inventory.armor, manager);
-        clearExceptProtected(inventory.offhand, manager);
+        clearExceptProtected(inventory.items, manager, keepAmmoBox);
+        clearExceptProtected(inventory.armor, manager, keepAmmoBox);
+        clearExceptProtected(inventory.offhand, manager, keepAmmoBox);
     }
 
-    private static void clearExceptProtected(NonNullList<ItemStack> slots, LoadoutManager manager) {
+    private static void clearExceptProtected(NonNullList<ItemStack> slots, LoadoutManager manager, boolean keepAmmoBox) {
         for (int i = 0; i < slots.size(); i++) {
             ItemStack stack = slots.get(i);
-            if (stack.isEmpty()) {
+            if (stack.isEmpty() || (keepAmmoBox && stack.is(ModRegistry.AMMO_PACK_ITEM.get()))) {
                 continue;
             }
             ResourceLocation itemId = ForgeRegistries.ITEMS.getKey(stack.getItem());
@@ -394,6 +394,11 @@ public final class ServerEvents {
      * player-choice restriction the OP can bypass.
      */
     public static ResourceLocation[] equipLoadout(ServerPlayer player, LoadoutManager manager) {
+        return equipLoadout(player, manager, false);
+    }
+
+    /** {@code skipAmmoBox}: leave slots holding an ammo box untouched (and ungranted) so a placed box can't be refilled. */
+    public static ResourceLocation[] equipLoadout(ServerPlayer player, LoadoutManager manager, boolean skipAmmoBox) {
         PersonalLoadout loadout = manager.getPersonalLoadout(player.getUUID());
         if (loadout == null) {
             return null;
@@ -408,6 +413,10 @@ public final class ServerEvents {
             } else if (id != null && !manager.isLocked(player.getUUID(), slot)
                     && (!manager.isWhitelisted(slot, id) || !manager.canEquip(player.getUUID(), id))) {
                 id = null;
+            }
+            if (skipAmmoBox && ItemResolver.isAmmoBox(id, manager.getItemVariants())) {
+                // ponytail: an ammo box the player moved onto another loadout slot's hotbar index can still be overwritten.
+                continue;
             }
             slots[i] = id;
             ItemStack stack = id == null ? null : ItemResolver.resolve(id, manager.getItemVariants());
@@ -434,15 +443,19 @@ public final class ServerEvents {
      * the player's kit, not just the loadout slots.
      */
     public static void equipLoadout(ServerPlayer player) {
+        equipLoadout(player, false);
+    }
+
+    public static void equipLoadout(ServerPlayer player, boolean ammoBox) {
         LoadoutManager manager = LoadoutManager.get(player.server);
         if (!manager.isLoadoutsEnabled()) {
             return;
         }
         if (Config.CLEAR_INVENTORY_ON_DEATH.get()) {
-            clearInventoryExceptProtected(player, manager);
+            clearInventoryExceptProtected(player, manager, ammoBox);
         }
         removePlacedDevices(player);
-        ResourceLocation[] slots = equipLoadout(player, manager);
+        ResourceLocation[] slots = equipLoadout(player, manager, ammoBox);
         if (slots != null) {
             grantAmmoForSlots(player, slots, manager);
         }

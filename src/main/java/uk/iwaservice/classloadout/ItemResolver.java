@@ -60,6 +60,18 @@ public final class ItemResolver {
         return saved != null ? ItemStack.of(saved).copy() : resolve(id);
     }
 
+    /** True if the saved slot id is the placeable ammo box (directly, or a held-item variant whose stack is one). Usable on both sides. */
+    public static boolean isAmmoBox(@Nullable ResourceLocation id, @Nullable Map<ResourceLocation, CompoundTag> variants) {
+        if (id == null) {
+            return false;
+        }
+        if (id.equals(ModRegistry.AMMO_PACK_ITEM.getId())) {
+            return true;
+        }
+        ItemStack s = resolve(id, variants);
+        return s != null && s.is(ModRegistry.AMMO_PACK_ITEM.get());
+    }
+
     public static boolean isAvailable(ResourceLocation id) {
         return TaczCompat.isGunId(id) || TaczCompat.isAmmoId(id) || ForgeRegistries.ITEMS.containsKey(id);
     }

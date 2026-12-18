@@ -15,7 +15,7 @@ import uk.iwaservice.classloadout.ClassLoadoutMod;
  */
 public final class NetworkHandler {
 
-    private static final String PROTOCOL_VERSION = "1";
+    private static final String PROTOCOL_VERSION = "2";
 
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation(ClassLoadoutMod.MODID, "main"),
@@ -69,6 +69,11 @@ public final class NetworkHandler {
                 .decoder(OpenPriceEditorPacket::decode)
                 .consumerMainThread(OpenPriceEditorPacket::handle)
                 .add();
+        CHANNEL.messageBuilder(OpenLoadoutScreenPacket.class, 9, NetworkDirection.PLAY_TO_CLIENT)
+                .encoder(OpenLoadoutScreenPacket::encode)
+                .decoder(OpenLoadoutScreenPacket::decode)
+                .consumerMainThread(OpenLoadoutScreenPacket::handle)
+                .add();
     }
 
     public static void sendLoadoutSync(ServerPlayer player, LoadoutSyncPacket packet) {
@@ -109,6 +114,10 @@ public final class NetworkHandler {
 
     public static void sendOpenPriceEditor(ServerPlayer player) {
         CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new OpenPriceEditorPacket());
+    }
+
+    public static void sendOpenLoadoutScreen(ServerPlayer player, boolean ammoBox) {
+        CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new OpenLoadoutScreenPacket(ammoBox));
     }
 
     private NetworkHandler() {}

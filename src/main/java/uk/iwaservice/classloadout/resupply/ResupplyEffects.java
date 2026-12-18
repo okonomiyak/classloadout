@@ -5,9 +5,7 @@ import uk.iwaservice.classloadout.compat.SuperbWarfareCompat;
 import uk.iwaservice.classloadout.compat.TaczCompat;
 
 /**
- * The actual heal/ammo effects a resupply source (placed pack or landed
- * thrown pack) applies to a player in range - shared so both delivery
- * mechanisms stay in sync rather than duplicating the compat calls.
+ * The actual heal/ammo effects a placed resupply pack applies to a player in range.
  */
 final class ResupplyEffects {
 
