@@ -5,6 +5,7 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import uk.iwaservice.classloadout.client.GuiBlurFix;
+import uk.iwaservice.classloadout.network.NetworkHandler;
 import net.minecraft.network.chat.Component;
 
 /**
@@ -83,7 +84,7 @@ public class PersonalPresetNameScreen extends Screen {
 
     private void command(String cmd) {
         if (minecraft != null && minecraft.player != null) {
-            minecraft.player.connection.sendCommand(cmd);
+            NetworkHandler.sendPlayerAction(cmd);
         }
     }
 

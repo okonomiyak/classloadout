@@ -6,10 +6,15 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.StateDefinition;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.IntegerProperty;
+import net.minecraft.world.level.block.state.properties.RotationSegment;
 import net.minecraft.world.phys.BlockHitResult;
 import uk.iwaservice.classloadout.loadout.LoadoutManager;
 import uk.iwaservice.classloadout.network.NetworkHandler;
@@ -25,8 +30,31 @@ import uk.iwaservice.classloadout.network.NetworkHandler;
  */
 public class GuardSpawnerBlock extends Block {
 
+    /** Where spawned entities face, in 16 steps; 0 = south (yaw 0). */
+    private static final IntegerProperty ROTATION = BlockStateProperties.ROTATION_16;
+
     public GuardSpawnerBlock(BlockBehaviour.Properties properties) {
         super(properties);
+        registerDefaultState(defaultBlockState().setValue(ROTATION, 0));
+    }
+
+    @Override
+    protected void createBlockStateDefinition(StateDefinition.Builder<Block, BlockState> builder) {
+        builder.add(ROTATION);
+    }
+
+    /** Spawns face the way the placer looks. */
+    @Override
+    public BlockState getStateForPlacement(BlockPlaceContext context) {
+        return facing(defaultBlockState(), context.getRotation());
+    }
+
+    public static BlockState facing(BlockState state, float yaw) {
+        return state.setValue(ROTATION, RotationSegment.convertToSegment(yaw));
+    }
+
+    public static float yaw(BlockState state) {
+        return state.hasProperty(ROTATION) ? RotationSegment.convertToDegrees(state.getValue(ROTATION)) : 0;
     }
 
     @Override

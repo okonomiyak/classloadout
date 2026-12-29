@@ -5,6 +5,7 @@ import net.minecraft.world.item.component.CustomData;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import uk.iwaservice.classloadout.Config;
 
@@ -26,7 +27,8 @@ public final class ShopTrials {
         return !stack.isEmpty() && stack.getOrDefault(DataComponents.CUSTOM_DATA, CustomData.EMPTY).contains(KEY);
     }
 
-    public static boolean canTrial(ServerPlayer player) {
+    /** Usable on both sides (the server config is synced). */
+    public static boolean canTrial(Player player) {
         return player.getTeam() != null && Config.SHOP_TRIAL_TEAMS.get().contains(player.getTeam().getName());
     }
 

@@ -3,6 +3,7 @@ package uk.iwaservice.classloadout.client;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
+import uk.iwaservice.classloadout.loadout.LoadoutManager;
 import uk.iwaservice.classloadout.loadout.LoadoutSlot;
 import uk.iwaservice.classloadout.ItemResolver;
 import uk.iwaservice.classloadout.network.LoadoutSyncPacket;
@@ -50,6 +51,10 @@ public final class LoadoutClientData {
     private static boolean whitelistEnabled = true;
     /** OP-curated shop prices (see {@code LoadoutManager#itemPrices}), same for everyone. Insertion order preserved for a stable shop grid. */
     private static Map<ResourceLocation, Integer> prices = Map.of();
+    /** Today's shop sale (see {@code /class sale}). */
+    private static int saleCount;
+    private static int salePercent;
+    private static List<ResourceLocation> saleItems = List.of();
     /** The local player's own point balance - see {@code /class points add|set}. */
     private static int points;
     /** Priced items the local player has already bought via {@code /class buy} - never someone else's. */
@@ -58,6 +63,15 @@ public final class LoadoutClientData {
     private static List<LoadoutSyncPacket.Entry> personalPresets = List.of();
     /** The local player's own received-preset "inbox" (see {@code /class mypreset receive}) - never someone else's, capped server-side at {@code LoadoutManager#MAX_SHARED_PRESETS}. */
     private static List<LoadoutSyncPacket.Entry> sharedPresets = List.of();
+    /** OP-curated TACZ attachments players may use (see {@code /class attachments}). */
+    private static List<ResourceLocation> allowedAttachments = List.of();
+    /** The local player's own attachment choices: loadout gun id -> type -> attachment. */
+    private static Map<ResourceLocation, Map<String, ResourceLocation>> attachments = Map.of();
+    private static Map<ResourceLocation, Integer> attachmentPrices = Map.of();
+    /** Real gun id -> attachments the local player bought for it. */
+    private static Map<ResourceLocation, Set<ResourceLocation>> unlocks = Map.of();
+    /** See {@code LoadoutManager#attachmentCustoms}. */
+    private static CompoundTag customs = new CompoundTag();
     /** Display-only resolved stacks (ItemStack.EMPTY = unresolvable); dropped whenever variants may change. */
     private static final Map<ResourceLocation, ItemStack> displayStacks = new HashMap<>();
     /** Incremented on every sync; lets screens detect updates cheaply. */
@@ -82,7 +96,21 @@ public final class LoadoutClientData {
                                               List<ResourceLocation> newPurchasedItems,
                                               List<ResourceLocation> newBannedItems,
                                               List<LoadoutSyncPacket.Entry> newPersonalPresets,
-                                              List<LoadoutSyncPacket.Entry> newSharedPresets) {
+                                              List<LoadoutSyncPacket.Entry> newSharedPresets,
+                                              List<ResourceLocation> newAllowedAttachments,
+                                              CompoundTag newAttachments,
+                                              List<LoadoutSyncPacket.PriceEntry> newAttachmentPrices,
+                                              CompoundTag newUnlocks, CompoundTag newCustoms,
+                                              int newSaleCount, int newSalePercent, List<ResourceLocation> newSaleItems) {
+        saleCount = newSaleCount;
+        salePercent = newSalePercent;
+        saleItems = List.copyOf(newSaleItems);
+        customs = newCustoms;
+        attachmentPrices = newAttachmentPrices.stream().collect(java.util.stream.Collectors.toMap(
+                LoadoutSyncPacket.PriceEntry::item, LoadoutSyncPacket.PriceEntry::cost));
+        unlocks = LoadoutManager.loadUnlocks(newUnlocks);
+        allowedAttachments = List.copyOf(newAllowedAttachments);
+        attachments = LoadoutManager.loadAttachments(newAttachments);
         classes = List.copyOf(newClasses);
         personalPresets = List.copyOf(newPersonalPresets);
         sharedPresets = List.copyOf(newSharedPresets);
@@ -148,6 +176,14 @@ public final class LoadoutClientData {
         purchasedItems = Set.of();
         personalPresets = List.of();
         sharedPresets = List.of();
+        allowedAttachments = List.of();
+        attachments = Map.of();
+        attachmentPrices = Map.of();
+        unlocks = Map.of();
+        customs = new CompoundTag();
+        saleCount = 0;
+        salePercent = 0;
+        saleItems = List.of();
         displayStacks.clear();
         revision++;
     }
@@ -256,6 +292,24 @@ public final class LoadoutClientData {
         return prices;
     }
 
+    public static synchronized int getSaleCount() {
+        return saleCount;
+    }
+
+    public static synchronized int getSalePercent() {
+        return salePercent;
+    }
+
+    public static synchronized List<ResourceLocation> getSaleItems() {
+        return saleItems;
+    }
+
+    /** Mirrors {@code LoadoutManager#getBuyPrice}. */
+    public static synchronized int getBuyPrice(ResourceLocation item) {
+        int price = prices.getOrDefault(item, 0);
+        return price > 0 && saleItems.contains(item) ? LoadoutManager.salePrice(price, salePercent) : price;
+    }
+
     /** The local player's own point balance. */
     public static synchronized int getPoints() {
         return points;
@@ -264,6 +318,35 @@ public final class LoadoutClientData {
     /** True if the local player has already bought this priced item via {@code /class buy}. */
     public static synchronized boolean isPurchased(ResourceLocation item) {
         return purchasedItems.contains(item);
+    }
+
+    public static synchronized List<ResourceLocation> getAllowedAttachments() {
+        return allowedAttachments;
+    }
+
+    /** Never null. */
+    public static synchronized Map<String, ResourceLocation> getAttachments(ResourceLocation gun) {
+        return attachments.getOrDefault(gun, Map.of());
+    }
+
+    /** 0 = free. */
+    public static synchronized int getAttachmentPrice(ResourceLocation id) {
+        return attachmentPrices.getOrDefault(id, 0);
+    }
+
+    /** Which of the gun's customs (0-based) is in use. */
+    public static synchronized int getActiveCustom(ResourceLocation gun) {
+        return customs.getCompound(gun.toString()).getInt("Active");
+    }
+
+    public static synchronized boolean isCustomEmpty(ResourceLocation gun, int n) {
+        return n == getActiveCustom(gun) ? getAttachments(gun).isEmpty()
+                : customs.getCompound(gun.toString()).getCompound(Integer.toString(n)).getCompound(gun.toString()).isEmpty();
+    }
+
+    /** Mirrors {@code LoadoutManager#isUnlocked}; {@code gun} is the gun's stack. */
+    public static synchronized boolean isUnlocked(ItemStack gun, ResourceLocation id) {
+        return getAttachmentPrice(id) <= 0 || unlocks.getOrDefault(ItemResolver.idOf(gun), Set.of()).contains(id);
     }
 
     private LoadoutClientData() {}

@@ -1,10 +1,12 @@
 package uk.iwaservice.classloadout.client.gui;
 
+import net.minecraft.ChatFormatting;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import uk.iwaservice.classloadout.client.GuiBlurFix;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -13,6 +15,7 @@ import net.minecraft.world.item.TooltipFlag;
 import uk.iwaservice.classloadout.client.LoadoutClientData;
 import uk.iwaservice.classloadout.compat.TaczCompat;
 import uk.iwaservice.classloadout.compat.ItemZoomerCompat;
+import uk.iwaservice.classloadout.compat.tacz.TaczGunStats;
 
 import javax.annotation.Nullable;
 import java.util.ArrayList;
@@ -123,6 +126,16 @@ public class ItemPickerScreen extends Screen {
     private int scrollOffset;
     private int maxScroll;
 
+    /** Set by {@link #compareWith}: hovering a gun shows its stats against the gun now in the slot. */
+    private boolean compare;
+    @Nullable
+    private ResourceLocation current;
+    /** The table of the last hovered gun; rebuilt when the hovered item or the synced data changes. */
+    @Nullable
+    private ResourceLocation tableFor;
+    private int tableRevision;
+    private List<Component[]> table = List.of();
+
     /** Unrestricted: lists the full item catalog (OP preset editor). */
     public ItemPickerScreen(Screen parent, Consumer<ResourceLocation> onPick) {
         this(parent, onPick, null);
@@ -136,11 +149,20 @@ public class ItemPickerScreen extends Screen {
         this.restrictTo = restrictTo;
     }
 
+    /** For the player's loadout screen; {@code current} is the item now in the slot, if any. */
+    ItemPickerScreen compareWith(@Nullable ResourceLocation current) {
+        this.compare = true;
+        this.current = current;
+        return this;
+    }
+
     @Override
     protected void init() {
         if (savedBlur < 0) savedBlur = GuiBlurFix.suppress();
         boolean unrestricted = restrictTo == null;
-        allItems = restrictTo != null ? restrictTo : ItemCatalog.all();
+        // Without items that are gone since they were registered.
+        allItems = (restrictTo != null ? restrictTo : ItemCatalog.all()).stream()
+                .filter(loc -> LoadoutClientData.displayStack(loc) != null).toList();
         folderContents = unrestricted ? Map.of() : buildFolders(ItemCatalog.byCategory(allItems, null, ItemCatalog::allowedInAnySlot));
         if (selectedFolder != null && !folderContents.containsKey(selectedFolder)) {
             selectedFolder = null;
@@ -381,6 +403,7 @@ public class ItemPickerScreen extends Screen {
         int hoveredX = 0;
         int hoveredY = 0;
         boolean hoveredBanned = false;
+        ResourceLocation hoveredLoc = null;
         int total = shown.size() + 1;
         for (int index = 0; index < total; index++) {
             int x = gridLeft + (index % cols) * PITCH;
@@ -408,6 +431,7 @@ public class ItemPickerScreen extends Screen {
                 hoveredX = mouseX;
                 hoveredY = mouseY;
                 hoveredBanned = banned;
+                hoveredLoc = loc;
             }
         }
         graphics.disableScissor();
@@ -427,7 +451,17 @@ public class ItemPickerScreen extends Screen {
         }
 
         ItemZoomerCompat.hover(this, hoveredStack != null && hoveredStack.getItem() != Items.BARRIER ? hoveredStack : null, panelLeft, panelTop, panelWidth, panelHeight);
-        if (hoveredStack != null) {
+        boolean comparing = compare && hoveredLoc != null && TaczCompat.isGun(hoveredStack);
+        if (comparing) {
+            drawComparison(graphics, hoveredLoc, hoveredStack);
+            // The long gun tooltip would cover the table.
+            List<Component> lines = new ArrayList<>();
+            lines.add(hoveredStack.getHoverName());
+            if (hoveredBanned) {
+                lines.add(Component.translatable("classloadout.gui.item_banned"));
+            }
+            graphics.renderTooltip(this.font, lines, Optional.empty(), hoveredX, hoveredY);
+        } else if (hoveredStack != null) {
             if (hoveredStack.getItem() == Items.BARRIER) {
                 graphics.renderTooltip(this.font, Component.translatable("classloadout.gui.item_none"), hoveredX, hoveredY);
             } else {
@@ -442,6 +476,75 @@ public class ItemPickerScreen extends Screen {
                 graphics.renderTooltip(this.font, lines, Optional.empty(), hoveredX, hoveredY);
             }
         }
+    }
+
+    /** Top left, in the free space above the bar: shrunk down to 0.7, then rows dropped from the end. */
+    private void drawComparison(GuiGraphics graphics, ResourceLocation loc, ItemStack stack) {
+        if (!loc.equals(tableFor) || tableRevision != LoadoutClientData.getRevision()) {
+            tableFor = loc;
+            tableRevision = LoadoutClientData.getRevision();
+            table = buildTable(loc, stack);
+        }
+        int line = 9;
+        int columns = 0;
+        int labelW = 0;
+        int valueW = 0;
+        for (Component[] row : table) {
+            if (row.length == 2) {
+                labelW = Math.max(labelW, this.font.width(row[0]));
+                valueW = Math.max(valueW, this.font.width(row[1]));
+            }
+            columns = Math.max(columns, row.length == 2 ? labelW + 6 + valueW : this.font.width(row[0]));
+        }
+        int w = columns + 6;
+        int available = panelTop - 8;
+        float scale = Math.min(1F, Math.max(0.7F, available / (float) (table.size() * line + 4)));
+        scale = Math.max(0.5F, Math.min(scale, (this.width - 8) / (float) w));
+        int fit = Math.min(table.size(), (int) ((available / scale - 4) / line));
+        if (fit < 2) {
+            return;
+        }
+        graphics.pose().pushPose();
+        graphics.pose().translate(4, 4, 300);
+        graphics.pose().scale(scale, scale, 1F);
+        graphics.fill(0, 0, w, fit * line + 4, 0xF0101418);
+        FlatButton.drawBrackets(graphics, 0, 0, w, fit * line + 4);
+        for (int i = 0; i < fit; i++) {
+            Component[] row = table.get(i);
+            graphics.drawString(this.font, row[0], 3, 3 + i * line, row.length == 2 ? COLOR_TEXT_DIM : COLOR_TEXT, false);
+            if (row.length == 2) {
+                graphics.drawString(this.font, row[1], 3 + labelW + 6, 3 + i * line, COLOR_TEXT, false);
+            }
+        }
+        graphics.pose().popPose();
+    }
+
+    /** The name line (one entry), then {label, values} rows. {@code loc} must be a gun. */
+    private List<Component[]> buildTable(ResourceLocation loc, ItemStack stack) {
+        ItemStack hovered = LoadoutScreen.withAttachments(loc, stack);
+        ItemStack now = current == null ? null : LoadoutClientData.displayStack(current);
+        now = now != null && TaczCompat.isGun(now) ? LoadoutScreen.withAttachments(current, now) : null;
+        double[] b = TaczGunStats.values(hovered);
+        double[] a = now == null ? null : TaczGunStats.values(now);
+        List<Component[]> rows = new ArrayList<>();
+        if (b == null) {
+            return rows;
+        }
+        rows.add(new Component[]{a == null ? hovered.getHoverName()
+                : now.getHoverName().copy().append(" \u2192 ").append(hovered.getHoverName())});
+        for (int i = 0; i < b.length; i++) {
+            MutableComponent value = Component.literal(TaczGunStats.format(i, b[i]));
+            if (a != null) {
+                value = Component.literal(TaczGunStats.format(i, a[i]) + " \u2192 ").append(value);
+                int better = TaczGunStats.compare(i, a[i], b[i]);
+                if (better != 0) {
+                    value.append(Component.literal(" (" + TaczGunStats.difference(i, a[i], b[i]) + ")")
+                            .withStyle(better > 0 ? ChatFormatting.GREEN : ChatFormatting.RED));
+                }
+            }
+            rows.add(new Component[]{Component.translatable(TaczGunStats.KEYS[i]), value});
+        }
+        return rows;
     }
 
     @Override

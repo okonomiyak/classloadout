@@ -2,13 +2,16 @@ package uk.iwaservice.classloadout.compat.tacz;
 
 import com.tacz.guns.api.DefaultAssets;
 import com.tacz.guns.api.TimelessAPI;
+import com.tacz.guns.api.item.IAmmo;
 import com.tacz.guns.api.item.IGun;
 import com.tacz.guns.api.item.attachment.AttachmentType;
 import com.tacz.guns.api.item.builder.GunItemBuilder;
+import com.tacz.guns.resource.pojo.data.gun.Bolt;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 
+import javax.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -27,7 +30,15 @@ public final class TaczGunResolver {
     }
 
     public static ItemStack buildStack(ResourceLocation id) {
-        return GunItemBuilder.create().setId(id).build(uk.iwaservice.classloadout.ItemResolver.registryAccess());
+        GunItemBuilder builder = GunItemBuilder.create().setId(id);
+        // Loaded and ready to fire, like TACZ's own creative tab; the builder's default is an empty gun with no fire mode.
+        TimelessAPI.getCommonGunIndex(id).map(index -> index.getGunData()).ifPresent(data -> {
+            builder.setAmmoCount(data.getAmmoAmount()).setAmmoInBarrel(data.getBolt() != Bolt.OPEN_BOLT);
+            if (!data.getFireModeSet().isEmpty()) {
+                builder.setFireMode(data.getFireModeSet().get(0));
+            }
+        });
+        return builder.build(uk.iwaservice.classloadout.ItemResolver.registryAccess());
     }
 
     public static List<ResourceLocation> allGunIds() {
@@ -69,6 +80,17 @@ public final class TaczGunResolver {
             }
         }
         return lines;
+    }
+
+    /** The gun or ammo id a stack stands for; null for anything else. */
+    @Nullable
+    public static ResourceLocation idOf(ItemStack stack) {
+        IGun gun = IGun.getIGunOrNull(stack);
+        if (gun != null) {
+            return gun.getGunId(stack);
+        }
+        IAmmo ammo = IAmmo.getIAmmoOrNull(stack);
+        return ammo == null ? null : ammo.getAmmoId(stack);
     }
 
     private TaczGunResolver() {}

@@ -5,7 +5,11 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import uk.iwaservice.classloadout.client.GuiBlurFix;
+import uk.iwaservice.classloadout.network.NetworkHandler;
 import net.minecraft.network.chat.Component;
+
+import javax.annotation.Nullable;
+import java.util.function.Consumer;
 
 /**
  * Player-facing popup, opened from {@link LoadoutScreen}'s "Receive Preset" button, for pasting
@@ -35,6 +39,7 @@ public class ReceiveSharedPresetScreen extends Screen {
     private static final int COLOR_OUTLINE = 0xFF454A66;
 
     private final Screen parent;
+    private final Consumer<String> onCode;
 
     private String codeValue = "";
     private EditBox codeBox;
@@ -45,8 +50,14 @@ public class ReceiveSharedPresetScreen extends Screen {
     private int panelHeight;
 
     public ReceiveSharedPresetScreen(Screen parent) {
-        super(Component.translatable("classloadout.gui.mypreset_receive_title"));
+        this(parent, Component.translatable("classloadout.gui.mypreset_receive_title"), null);
+    }
+
+    /** Same popup for another kind of code; a null {@code onCode} redeems a preset. */
+    ReceiveSharedPresetScreen(Screen parent, Component title, @Nullable Consumer<String> onCode) {
+        super(title);
         this.parent = parent;
+        this.onCode = onCode != null ? onCode : code -> command("class mypreset receive " + code);
     }
 
     @Override
@@ -78,13 +89,13 @@ public class ReceiveSharedPresetScreen extends Screen {
         if (codeValue.isBlank()) {
             return;
         }
-        command("class mypreset receive " + codeValue.trim());
+        onCode.accept(codeValue.trim());
         minecraft.setScreen(parent);
     }
 
     private void command(String cmd) {
         if (minecraft != null && minecraft.player != null) {
-            minecraft.player.connection.sendCommand(cmd);
+            NetworkHandler.sendPlayerAction(cmd);
         }
     }
 

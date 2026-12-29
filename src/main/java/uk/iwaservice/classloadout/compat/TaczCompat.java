@@ -8,6 +8,8 @@ import net.neoforged.fml.ModList;
 
 import javax.annotation.Nullable;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * Sole gateway into the TACZ (gun mod) integration. The guard classes under
@@ -26,7 +28,7 @@ import java.util.List;
  */
 public final class TaczCompat {
 
-    private static boolean isLoaded() {
+    public static boolean isLoaded() {
         return ModList.get().isLoaded("tacz");
     }
 
@@ -104,6 +106,70 @@ public final class TaczCompat {
             return List.of();
         }
         return uk.iwaservice.classloadout.compat.tacz.TaczAmmoResolver.describeAmmoTooltip(stack);
+    }
+
+    /** The gun or ammo id a stack stands for; null for anything that isn't a TACZ gun or ammo. */
+    @Nullable
+    public static ResourceLocation idOf(ItemStack stack) {
+        return isLoaded() ? uk.iwaservice.classloadout.compat.tacz.TaczGunResolver.idOf(stack) : null;
+    }
+
+    // --- attachments (every type is a lower-case TACZ AttachmentType name); all empty/no-op without TACZ ---
+
+    public static List<ResourceLocation> allAttachmentIds() {
+        return isLoaded() ? uk.iwaservice.classloadout.compat.tacz.TaczAttachments.allIds() : List.of();
+    }
+
+    /** The attachment types a player can change. */
+    public static final List<String> ATTACHMENT_TYPES = List.of("scope", "muzzle", "stock", "grip", "laser", "extended_mag");
+
+    /** The type of attachment {@code id} (one of {@link #ATTACHMENT_TYPES}), or null. */
+    @Nullable
+    public static String attachmentType(ResourceLocation id) {
+        return isLoaded() ? uk.iwaservice.classloadout.compat.tacz.TaczAttachments.typeOf(id) : null;
+    }
+
+    /** Ids of the attachments on {@code gun}; empty for anything else. */
+    public static List<ResourceLocation> installedAttachments(ItemStack gun) {
+        return isLoaded() ? uk.iwaservice.classloadout.compat.tacz.TaczAttachments.installed(gun) : List.of();
+    }
+
+    @Nullable
+    public static ItemStack buildAttachmentStack(ResourceLocation id) {
+        return isLoaded() ? uk.iwaservice.classloadout.compat.tacz.TaczAttachments.buildStack(id) : null;
+    }
+
+    public static boolean isGun(ItemStack stack) {
+        return isLoaded() && uk.iwaservice.classloadout.compat.tacz.TaczAttachments.isGun(stack);
+    }
+
+    /** {@code gun} must be a gun. */
+    public static Component gunName(ItemStack gun) {
+        return isLoaded() ? uk.iwaservice.classloadout.compat.tacz.TaczAttachments.gunName(gun) : gun.getHoverName();
+    }
+
+    public static List<String> attachmentTypes(ItemStack gun) {
+        return isLoaded() ? uk.iwaservice.classloadout.compat.tacz.TaczAttachments.types(gun) : List.of();
+    }
+
+    public static boolean canAttach(ItemStack gun, String type, ResourceLocation id) {
+        return isLoaded() && uk.iwaservice.classloadout.compat.tacz.TaczAttachments.canAttach(gun, type, id);
+    }
+
+    /** {@code gun} is modified: pass a fresh stack or a copy, never a shared one. */
+    public static boolean applyAttachments(ItemStack gun, Map<String, ResourceLocation> chosen, Set<ResourceLocation> allowed) {
+        return isLoaded() && uk.iwaservice.classloadout.compat.tacz.TaczAttachments.apply(gun, chosen, allowed);
+    }
+
+    /** Only for a gun {@link #applyAttachments} returned true for. */
+    public static void lockAttachments(ItemStack gun) {
+        uk.iwaservice.classloadout.compat.tacz.TaczAttachments.lock(gun);
+    }
+
+    public static void refreshHeldGun(ServerPlayer player) {
+        if (isLoaded()) {
+            uk.iwaservice.classloadout.compat.tacz.TaczAttachments.refreshHeld(player);
+        }
     }
 
     private TaczCompat() {}

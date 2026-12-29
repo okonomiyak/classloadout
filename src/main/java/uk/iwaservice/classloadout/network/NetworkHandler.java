@@ -6,15 +6,15 @@ import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 import uk.iwaservice.classloadout.client.ClientPacketHandler;
+import uk.iwaservice.classloadout.command.ClassCommand;
 
 /**
- * Server-to-client only channel. Clients never send loadout packets; every
- * mutation (save/delete/select/clear) goes through {@code /class} commands,
- * which are validated server-side.
+ * Everything goes server to client, except {@link PlayerActionPacket}: what a player does in the
+ * mod's screens. OP screens send {@code /class} commands. Both are validated server-side.
  */
 public final class NetworkHandler {
 
-    private static final String PROTOCOL_VERSION = "2";
+    private static final String PROTOCOL_VERSION = "5";
 
     public static void register(RegisterPayloadHandlersEvent event) {
         PayloadRegistrar registrar = event.registrar(PROTOCOL_VERSION);
@@ -41,6 +41,14 @@ public final class NetworkHandler {
                 (msg, ctx) -> ClientPacketHandler.handleOpenLoadoutScreen(true, msg.ammoBox()));
         registrar.playToClient(AmmoBoxWaypointPacket.TYPE, AmmoBoxWaypointPacket.STREAM_CODEC,
                 (msg, ctx) -> ClientPacketHandler.handleAmmoBoxWaypoint(msg));
+        registrar.playToClient(OpenTransferScreenPacket.TYPE, OpenTransferScreenPacket.STREAM_CODEC,
+                (msg, ctx) -> ClientPacketHandler.handleTransferScreen(msg));
+        registrar.playToClient(OpenAttachmentsEditorPacket.TYPE, OpenAttachmentsEditorPacket.STREAM_CODEC,
+                (msg, ctx) -> ClientPacketHandler.handleOpenAttachmentsEditor());
+        registrar.playToClient(OpenUsagePacket.TYPE, OpenUsagePacket.STREAM_CODEC,
+                (msg, ctx) -> ClientPacketHandler.handleOpenUsage(msg.rows()));
+        registrar.playToServer(PlayerActionPacket.TYPE, PlayerActionPacket.STREAM_CODEC,
+                (msg, ctx) -> ClassCommand.runPlayerAction((ServerPlayer) ctx.player(), msg.action()));
     }
 
     public static void sendLoadoutSync(ServerPlayer player, LoadoutSyncPacket packet) {
@@ -89,6 +97,23 @@ public final class NetworkHandler {
 
     public static void sendAmmoBoxWaypoint(ServerPlayer player, AmmoBoxWaypointPacket packet) {
         PacketDistributor.sendToPlayer(player, packet);
+    }
+
+    public static void sendTransferScreen(ServerPlayer player, java.util.List<String> files, boolean open) {
+        PacketDistributor.sendToPlayer(player, new OpenTransferScreenPacket(files, open));
+    }
+
+    public static void sendOpenAttachmentsEditor(ServerPlayer player) {
+        PacketDistributor.sendToPlayer(player, new OpenAttachmentsEditorPacket());
+    }
+
+    public static void sendOpenUsage(ServerPlayer player, java.util.List<OpenUsagePacket.Row> rows) {
+        PacketDistributor.sendToPlayer(player, new OpenUsagePacket(rows));
+    }
+
+    /** Client only. */
+    public static void sendPlayerAction(String action) {
+        PacketDistributor.sendToServer(new PlayerActionPacket(action));
     }
 
     private NetworkHandler() {}

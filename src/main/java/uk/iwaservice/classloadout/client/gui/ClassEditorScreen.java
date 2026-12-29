@@ -9,6 +9,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 import uk.iwaservice.classloadout.client.LoadoutClientData;
+import uk.iwaservice.classloadout.compat.TaczCompat;
 import uk.iwaservice.classloadout.loadout.LoadoutSlot;
 import uk.iwaservice.classloadout.network.LoadoutSyncPacket;
 
@@ -114,36 +115,36 @@ public class ClassEditorScreen extends Screen {
         panelTop = (this.height - panelHeight) / 2;
         dataRevision = LoadoutClientData.getRevision();
 
-        // Two rows of three nav buttons, evenly filling the panel width, below the title bar.
+        // Two rows of four nav buttons, evenly filling the panel width, below the title bar.
         int navGap = 4;
-        int navW = (panelWidth - 2 * PAD - 2 * navGap) / 3;
+        int navW = (panelWidth - 2 * PAD - 3 * navGap) / 4;
         int navRow1Y = panelTop + HEADER_H + 4;
         int navRow2Y = navRow1Y + 20 + navGap;
         contentTop = navRow2Y + 20 + PAD;
-        int nx = panelLeft + PAD;
-        addRenderableWidget(Button.builder(Component.translatable("classloadout.gui.protect_button"),
-                        b -> minecraft.setScreen(new ProtectedItemsEditorScreen(this)))
-                .bounds(nx, navRow1Y, navW, 20).build());
-        nx += navW + navGap;
-        addRenderableWidget(Button.builder(Component.translatable("classloadout.gui.whitelist_button"),
-                        b -> minecraft.setScreen(new WhitelistEditorScreen(this)))
-                .bounds(nx, navRow1Y, navW, 20).build());
-        nx += navW + navGap;
-        addRenderableWidget(Button.builder(Component.translatable("classloadout.gui.spawnkit_button"),
-                        b -> minecraft.setScreen(new SpawnKitEditorScreen(this)))
-                .bounds(nx, navRow1Y, navW, 20).build());
-        nx = panelLeft + PAD;
-        addRenderableWidget(Button.builder(Component.translatable("classloadout.gui.hammerblocks_button"),
-                        b -> minecraft.setScreen(new HammerBlocksEditorScreen(this)))
-                .bounds(nx, navRow2Y, navW, 20).build());
-        nx += navW + navGap;
-        addRenderableWidget(Button.builder(Component.translatable("classloadout.gui.force_button"),
-                        b -> minecraft.setScreen(new ForceLoadoutScreen(this)))
-                .bounds(nx, navRow2Y, navW, 20).build());
-        nx += navW + navGap;
-        addRenderableWidget(Button.builder(Component.translatable("classloadout.gui.price_button"),
-                        b -> minecraft.setScreen(new PriceEditorScreen(this)))
-                .bounds(nx, navRow2Y, navW, 20).build());
+        List<Button> nav = new ArrayList<>(List.of(
+                navButton("protect_button", () -> minecraft.setScreen(new ProtectedItemsEditorScreen(this))),
+                navButton("whitelist_button", () -> minecraft.setScreen(new WhitelistEditorScreen(this))),
+                navButton("spawnkit_button", () -> minecraft.setScreen(new SpawnKitEditorScreen(this))),
+                navButton("hammerblocks_button", () -> minecraft.setScreen(new HammerBlocksEditorScreen(this))),
+                navButton("force_button", () -> minecraft.setScreen(new ForceLoadoutScreen(this))),
+                navButton("price_button", () -> minecraft.setScreen(new PriceEditorScreen(this))),
+                navButton("transfer_button", () -> command("class transfer"))));
+        if (TaczCompat.isLoaded()) {
+            nav.add(navButton("attachments_button", () -> minecraft.setScreen(new AttachmentsEditorScreen(this))));
+        }
+        for (int i = 0; i < nav.size(); i++) {
+            Button button = nav.get(i);
+            button.setX(panelLeft + PAD + i % 4 * (navW + navGap));
+            button.setY(i < 4 ? navRow1Y : navRow2Y);
+            button.setWidth(navW);
+            addRenderableWidget(button);
+        }
+
+        // In the title bar: the two nav rows are full, a third would push the content down.
+        Component usage = Component.translatable("classloadout.gui.usage_button");
+        int usageW = this.font.width(usage) + 12;
+        addRenderableWidget(Button.builder(usage, b -> command("class usage"))
+                .bounds(panelLeft + panelWidth - PAD - usageW, panelTop + 4, usageW, 16).build());
 
         buildLeftColumn();
         if (editing) {
@@ -156,6 +157,11 @@ public class ClassEditorScreen extends Screen {
         if (dataRevision != LoadoutClientData.getRevision()) {
             this.init(this.minecraft, this.width, this.height);
         }
+    }
+
+    /** Positioned by init(). */
+    private Button navButton(String key, Runnable action) {
+        return Button.builder(Component.translatable("classloadout.gui." + key), b -> action.run()).build();
     }
 
     private void buildLeftColumn() {

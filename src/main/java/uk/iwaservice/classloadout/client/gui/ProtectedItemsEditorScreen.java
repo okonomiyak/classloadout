@@ -9,7 +9,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import net.minecraft.core.registries.BuiltInRegistries;
+import uk.iwaservice.classloadout.ItemResolver;
 import uk.iwaservice.classloadout.client.LoadoutClientData;
 import uk.iwaservice.classloadout.compat.ItemZoomerCompat;
 
@@ -61,6 +61,7 @@ public class ProtectedItemsEditorScreen extends Screen {
     private List<ResourceLocation> allItems = List.of();
     private List<ResourceLocation> shown = List.of();
     private EditBox search;
+    private boolean addedOnly;
 
     private int panelWidth;
     private int panelLeft;
@@ -114,11 +115,14 @@ public class ProtectedItemsEditorScreen extends Screen {
         int searchY = panelTop + HEADER_H + 6;
         String previousQuery = search != null ? search.getValue() : "";
         search = new EditBox(this.font, panelLeft + PAD, searchY,
-                panelWidth - 2 * PAD, SEARCH_H, Component.translatable("classloadout.gui.item_search"));
+                panelWidth - 2 * PAD - 88, SEARCH_H, Component.translatable("classloadout.gui.item_search"));
         search.setHint(Component.translatable("classloadout.gui.item_search"));
         search.setValue(previousQuery);
         search.setResponder(s -> updateShown());
         addRenderableWidget(search);
+        int tabX = panelLeft + panelWidth - PAD - 84;
+        addRenderableWidget(FlatButton.tab(Component.translatable("classloadout.gui.category_all"), b -> showAdded(false), tabX, searchY, 40, 20, () -> !addedOnly));
+        addRenderableWidget(FlatButton.tab(Component.translatable("classloadout.gui.category_added"), b -> showAdded(true), tabX + 44, searchY, 40, 20, () -> addedOnly));
 
         gridLeft = panelLeft + PAD;
         gridTop = searchY + SEARCH_H + 6;
@@ -129,7 +133,7 @@ public class ProtectedItemsEditorScreen extends Screen {
         addRenderableWidget(Button.builder(Component.translatable("classloadout.gui.close"), b -> onClose())
                 .bounds(panelLeft + PAD, panelTop + panelHeight - PAD - 20, closeWidth, 20).build());
         addRenderableWidget(Button.builder(Component.translatable("classloadout.gui.whitelist_add_held"),
-                        b -> protectHeldItem())
+                        b -> { protectHeldItem(); showAdded(true); })
                 .bounds(panelLeft + PAD + closeWidth + 4, panelTop + panelHeight - PAD - 20, addHeldWidth, 20).build());
 
         updateShown();
@@ -137,7 +141,7 @@ public class ProtectedItemsEditorScreen extends Screen {
 
     /**
      * Unlike {@link WhitelistEditorScreen}'s Add Held Item (which registers a full NBT-bearing
-     * variant), this just protects the base item type currently in hand - protection is matched
+     * variant), this just protects the item type (or TACZ gun/ammo id) currently in hand - protection is matched
      * by base type against the stack in the player's inventory (see class doc above), so a
      * synthetic variant id would never match anything and would just be a dead toggle here.
      */
@@ -149,8 +153,8 @@ public class ProtectedItemsEditorScreen extends Screen {
         if (held.isEmpty()) {
             return;
         }
-        ResourceLocation item = BuiltInRegistries.ITEM.getKey(held.getItem());
-        if (item != null && !LoadoutClientData.getProtectedItems().contains(item)) {
+        ResourceLocation item = ItemResolver.idOf(held);
+        if (!LoadoutClientData.getProtectedItems().contains(item)) {
             command("class protect add " + item);
         }
     }
@@ -162,8 +166,15 @@ public class ProtectedItemsEditorScreen extends Screen {
         }
     }
 
+    /** The "added" tab lists the saved entries themselves, so ones missing from the catalog (other mods' items) can be seen and removed too. */
+    private void showAdded(boolean added) {
+        addedOnly = added;
+        scrollOffset = 0;
+        updateShown();
+    }
+
     private void updateShown() {
-        shown = ItemCatalog.search(allItems, search.getValue());
+        shown = ItemCatalog.search(addedOnly ? LoadoutClientData.getProtectedItems().stream().sorted(java.util.Comparator.comparing(ResourceLocation::toString)).toList() : allItems, search.getValue());
         int rows = (shown.size() + COLS - 1) / COLS;
         int contentHeight = rows * CELL;
         maxScroll = Math.max(0, contentHeight - gridHeight);

@@ -24,6 +24,7 @@ public final class Config {
     public static final ModConfigSpec.BooleanValue CLEAR_INVENTORY_ON_DEATH;
 
     public static final ModConfigSpec.IntValue HAMMER_AOE_RADIUS;
+    public static final ModConfigSpec.IntValue GUARD_ABANDONED_SECONDS;
 
     public static final ModConfigSpec.ConfigValue<java.util.List<? extends String>> REFILL_REMOVE_ENTITIES;
     public static final ModConfigSpec.BooleanValue REMOVE_PLACED_ON_RESPAWN;
@@ -107,6 +108,13 @@ public final class Config {
                         "The broken block itself must also be on that list, or no bonus blocks break at all.",
                         "0 disables the area effect entirely (still a normal single-block break).")
                 .defineInRange("hammerAoeRadius", 1, 0, 4);
+        b.pop();
+
+        b.push("guardSpawner");
+        GUARD_ABANDONED_SECONDS = b
+                .comment("A guard spawner's vehicle that a player has ridden is removed after this many seconds without",
+                        "any player in it, so the spawner brings a new one. One nobody has ridden yet stays. 0 = off.")
+                .defineInRange("abandonedSeconds", 120, 0, 86400);
         b.pop();
 
         b.push("shop");

@@ -4,6 +4,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.GlobalPos;
 import net.minecraft.core.NonNullList;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
@@ -26,19 +27,25 @@ import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.capabilities.Capabilities;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
+import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
 import net.neoforged.neoforge.event.entity.EntityLeaveLevelEvent;
 import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
+import net.neoforged.neoforge.event.entity.living.LivingDropsEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.level.BlockEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.items.IItemHandler;
+import net.minecraft.world.level.GameRules;
 import uk.iwaservice.classloadout.command.ClassCommand;
+import uk.iwaservice.classloadout.compat.TaczCompat;
 import uk.iwaservice.classloadout.loadout.LoadoutManager;
 import uk.iwaservice.classloadout.loadout.LoadoutSlot;
 import uk.iwaservice.classloadout.loadout.PersonalLoadout;
 import uk.iwaservice.classloadout.loadout.ShopTrials;
 import uk.iwaservice.classloadout.loadout.TeamKits;
 
+import java.util.HashMap;
+import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -82,6 +89,7 @@ public final class ServerEvents {
             return;
         }
         tickGuardSpawners(server);
+        LoadoutManager.get(server).refreshSale(server);
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
             TeamKits.sync(server, player, null);
             ShopTrials.sweep(player);
@@ -101,21 +109,32 @@ public final class ServerEvents {
      */
     private static void tickGuardSpawners(MinecraftServer server) {
         LoadoutManager manager = LoadoutManager.get(server);
+        Set<GlobalPos> waiting = new HashSet<>();
         if (manager.isGuardSpawningPaused()) {
+            hideCountdowns(waiting);
             return;
         }
         for (GlobalPos gpos : List.copyOf(manager.getGuardSpawnerPositions())) {
             ResourceLocation entityTypeId = manager.getGuardSpawnerEntity(gpos);
             ServerLevel level = server.getLevel(gpos.dimension());
-            if (entityTypeId == null || level == null || !level.isLoaded(gpos.pos())) {
+            if (entityTypeId == null || level == null) {
                 continue;
             }
+            boolean loaded = level.isLoaded(gpos.pos());
             UUID owned = manager.getGuardSpawnerGuard(gpos);
             if (owned != null) {
                 Entity guard = level.getEntity(owned);
-                if (guard != null) {
+                if (isAbandoned(server, owned, guard, loaded)) {
+                    if (guard != null) {
+                        guard.discard();
+                    }
+                    manager.setGuardSpawnerGuard(gpos, null);
+                } else if (guard != null && loaded) {
                     provisionGuardItems(guard, manager.getGuardSpawnerItems(gpos), manager);
                 }
+                continue;
+            }
+            if (!loaded) {
                 continue;
             }
             String tag = guardSpawnerTag(gpos.pos());
@@ -132,15 +151,141 @@ public final class ServerEvents {
             }
             long missingSince = manager.getGuardSpawnerMissingSince(gpos);
             if (missingSince < 0) {
-                manager.setGuardSpawnerMissingSince(gpos, server.getTickCount());
-                continue;
+                missingSince = server.getTickCount();
+                manager.setGuardSpawnerMissingSince(gpos, missingSince);
             }
-            if (server.getTickCount() - missingSince >= manager.getGuardSpawnerDelaySeconds(gpos) * 20L) {
+            long left = manager.getGuardSpawnerDelaySeconds(gpos) - (server.getTickCount() - missingSince) / 20;
+            if (left > 0) {
+                waiting.add(gpos);
+                showCountdown(level, gpos, entityTypeId, left);
+            } else {
                 Entity spawned = spawnGuard(level, gpos.pos(), entityTypeId, tag, manager.getGuardSpawnerItems(gpos), manager);
                 if (spawned != null) {
                     manager.setGuardSpawnerGuard(gpos, spawned.getUUID());
+                    server.getPlayerList().broadcastSystemMessage(Component.translatable(
+                            "classloadout.msg.guardspawner_respawned", entityTypeId.toString(), gpos.pos().getX(), gpos.pos().getY(), gpos.pos().getZ()),
+                            false);
                 }
                 manager.setGuardSpawnerMissingSince(gpos, -1);
+            }
+        }
+        hideCountdowns(waiting);
+    }
+
+    /** The floating "back in N s" text over each waiting spawner. */
+    private static final String COUNTDOWN_TAG = "classloadout_countdown";
+    private static final Map<GlobalPos, Entity> COUNTDOWNS = new HashMap<>();
+
+    private static void showCountdown(ServerLevel level, GlobalPos gpos, ResourceLocation entityTypeId, long left) {
+        EntityType<?> type = EntityType.byString(entityTypeId.toString()).orElse(null);
+        BlockPos at = spawnPos(level, gpos.pos());
+        if (type == null || at == null) {
+            return;
+        }
+        Entity display = COUNTDOWNS.get(gpos);
+        boolean fresh = display == null || display.isRemoved() || display.level() != level;
+        if (fresh) {
+            display = EntityType.TEXT_DISPLAY.create(level);
+            display.addTag(COUNTDOWN_TAG);
+        }
+        display.moveTo(at.getX() + 0.5, at.getY() + 1.2, at.getZ() + 0.5, 0, 0);
+        Component text = Component.translatable("classloadout.gui.guardspawner_countdown", type.getDescription(), left);
+        // The display's own setters are private; its data format isn't.
+        CompoundTag data = display.saveWithoutId(new CompoundTag());
+        data.putString("text", Component.Serializer.toJson(text, level.registryAccess()));
+        data.putString("billboard", "center");
+        display.load(data);
+        if (fresh) {
+            level.addFreshEntity(display);
+            COUNTDOWNS.put(gpos, display);
+        }
+    }
+
+    private static void hideCountdowns(Set<GlobalPos> except) {
+        COUNTDOWNS.entrySet().removeIf(e -> {
+            if (except.contains(e.getKey())) {
+                return false;
+            }
+            e.getValue().discard();
+            return true;
+        });
+    }
+
+    /** Entity data key and, for guards out of the loaded area, memory: the overworld game time a player was last in it. */
+    private static final String GUARD_RIDDEN = "classloadout_ridden";
+    private static final String GUARD_RIDER = "classloadout_rider";
+    private static final Map<UUID, Ridden> GUARD_RIDDEN_AT = new HashMap<>();
+
+    private record Ridden(long at, @Nullable UUID by) {
+    }
+
+    /** Whether a guard has been without a player for {@code guardSpawner.abandonedSeconds}. {@code guard} is null while it isn't loaded. */
+    private static boolean isAbandoned(MinecraftServer server, UUID id, @Nullable Entity guard, boolean spawnerLoaded) {
+        int limit = Config.GUARD_ABANDONED_SECONDS.get();
+        if (limit <= 0) {
+            return false;
+        }
+        long now = server.overworld().getGameTime();
+        if (guard != null) {
+            CompoundTag data = guard.getPersistentData();
+            guard.getPassengers().stream().filter(e -> e instanceof Player).findFirst().ifPresent(rider -> {
+                data.putLong(GUARD_RIDDEN, now);
+                data.putUUID(GUARD_RIDER, rider.getUUID());
+            });
+            if (!data.contains(GUARD_RIDDEN)) {
+                GUARD_RIDDEN_AT.remove(id);
+                return false;
+            }
+            GUARD_RIDDEN_AT.put(id, new Ridden(data.getLong(GUARD_RIDDEN), data.hasUUID(GUARD_RIDER) ? data.getUUID(GUARD_RIDER) : null));
+        } else if (spawnerLoaded) {
+            GUARD_RIDDEN_AT.putIfAbsent(id, new Ridden(now, null));
+        }
+        Ridden ridden = GUARD_RIDDEN_AT.get(id);
+        if (ridden == null) {
+            return false;
+        }
+        long left = limit - (now - ridden.at()) / 20;
+        if (left > 0) {
+            ServerPlayer rider = ridden.by() == null || left >= limit ? null : server.getPlayerList().getPlayer(ridden.by());
+            // Once in chat, then the last ten seconds above the hotbar.
+            if (rider != null && (left == 30 || left <= 10)) {
+                rider.displayClientMessage(Component.translatable("classloadout.msg.guard_abandoned", left), left <= 10);
+            }
+            return false;
+        }
+        GUARD_RIDDEN_AT.remove(id);
+        return true;
+    }
+
+    /**
+     * A guard given up while it was away must not come back beside its replacement: from an unloaded chunk, or
+     * with the player who logged out in it (which isn't {@code loadedFromDisk}). Before there is a replacement
+     * it is the spawner's guard again.
+     */
+    @SubscribeEvent
+    public static void onEntityJoinLevel(EntityJoinLevelEvent event) {
+        int limit = Config.GUARD_ABANDONED_SECONDS.get();
+        Entity entity = event.getEntity();
+        if (!(event.getLevel() instanceof ServerLevel level)) {
+            return;
+        }
+        if (event.loadedFromDisk() && entity.getTags().contains(COUNTDOWN_TAG)) {
+            event.setCanceled(true); // left over from a save; the tick makes its own
+            return;
+        }
+        for (String t : entity.getTags()) {
+            if (t.startsWith(GUARD_SPAWNER_TAG_PREFIX)) {
+                LoadoutManager manager = LoadoutManager.get(level.getServer());
+                GlobalPos gpos = GlobalPos.of(level.dimension(), BlockPos.of(Long.parseLong(t.substring(GUARD_SPAWNER_TAG_PREFIX.length()))));
+                UUID owner = manager.getGuardSpawnerGuard(gpos);
+                long idle = level.getServer().overworld().getGameTime() - entity.getPersistentData().getLong(GUARD_RIDDEN);
+                boolean abandoned = event.loadedFromDisk() && limit > 0 && entity.getPersistentData().contains(GUARD_RIDDEN) && idle >= limit * 20L;
+                if (!entity.getUUID().equals(owner) && (owner != null || abandoned)) {
+                    event.setCanceled(true);
+                } else if (owner == null && manager.getGuardSpawnerEntity(gpos) != null) {
+                    manager.setGuardSpawnerGuard(gpos, entity.getUUID());
+                }
+                return;
             }
         }
     }
@@ -189,6 +334,37 @@ public final class ServerEvents {
         return count;
     }
 
+    /**
+     * Spawns a guard right now, also while paused, in place of the current one ({@code /class guardspawner <pos> test}).
+     * Returns null on success, else the message key of what stopped it.
+     */
+    @Nullable
+    public static String testGuardSpawner(ServerLevel level, BlockPos pos) {
+        LoadoutManager manager = LoadoutManager.get(level.getServer());
+        GlobalPos gpos = GlobalPos.of(level.dimension(), pos);
+        ResourceLocation entityTypeId = manager.getGuardSpawnerEntity(gpos);
+        if (entityTypeId == null) {
+            return "classloadout.msg.guardspawner_none_here";
+        }
+        UUID owned = manager.getGuardSpawnerGuard(gpos);
+        Entity old = owned == null ? null : level.getEntity(owned);
+        if (old != null && old.hasPassenger(e -> e instanceof Player)) {
+            return "classloadout.msg.guardspawner_occupied";
+        }
+        manager.setGuardSpawnerGuard(gpos, null);
+        Entity spawned = spawnGuard(level, pos, entityTypeId, guardSpawnerTag(pos), manager.getGuardSpawnerItems(gpos), manager);
+        if (spawned == null) {
+            manager.setGuardSpawnerGuard(gpos, owned);
+            return "classloadout.msg.guardspawner_test_failed";
+        }
+        if (old != null) {
+            old.discard();
+        }
+        manager.setGuardSpawnerGuard(gpos, spawned.getUUID());
+        manager.setGuardSpawnerMissingSince(gpos, -1);
+        return null;
+    }
+
     /** Spawns at the first air block above the spawner (null if none below build height), tags it so the next tick recognizes it as this spawner's guard, and fills any item-handler capability it exposes (e.g. a SuperbWarfare vehicle's battery/ammo slots) with the configured items. */
     @Nullable
     private static Entity spawnGuard(ServerLevel level, BlockPos pos, ResourceLocation entityTypeId, String tag,
@@ -197,6 +373,27 @@ public final class ServerEvents {
         if (type == null) {
             return null;
         }
+        BlockPos spawn = spawnPos(level, pos);
+        if (spawn == null) {
+            return null;
+        }
+        Entity entity = type.create(level);
+        if (entity == null) {
+            return null;
+        }
+        float yaw = GuardSpawnerBlock.yaw(level.getBlockState(pos));
+        entity.moveTo(spawn.getX() + 0.5, spawn.getY(), spawn.getZ() + 0.5, yaw, 0);
+        entity.setYHeadRot(yaw);
+        entity.setYBodyRot(yaw);
+        entity.addTag(tag);
+        provisionGuardItems(entity, items, manager);
+        level.addFreshEntity(entity);
+        return entity;
+    }
+
+    /** The first air block above the spawner, or null. */
+    @Nullable
+    private static BlockPos spawnPos(ServerLevel level, BlockPos pos) {
         BlockPos spawn = pos.above();
         while (!level.getBlockState(spawn).isAir()) {
             spawn = spawn.above();
@@ -204,18 +401,7 @@ public final class ServerEvents {
                 return null;
             }
         }
-        Entity entity = type.create(level);
-        if (entity == null) {
-            return null;
-        }
-        entity.moveTo(spawn.getX() + 0.5, spawn.getY(), spawn.getZ() + 0.5, 0, 0);
-        entity.addTag(tag);
-        provisionGuardItems(entity, items, manager);
-        level.addFreshEntity(entity);
-        level.getServer().getPlayerList().broadcastSystemMessage(Component.translatable(
-                "classloadout.msg.guardspawner_respawned", entityTypeId.toString(), pos.getX(), pos.getY(), pos.getZ()),
-                false);
-        return entity;
+        return spawn;
     }
 
     /**
@@ -287,6 +473,63 @@ public final class ServerEvents {
         }
     }
 
+    /**
+     * With the keepInventory gamerule off, protected items go back into the dead player's inventory
+     * instead of dropping (it is saved with them, so logging out is safe); {@link #onPlayerClone}
+     * then carries them over. Gear their loadout is about to hand out again still drops.
+     */
+    @SubscribeEvent
+    public static void onPlayerDrops(LivingDropsEvent event) {
+        if (!(event.getEntity() instanceof ServerPlayer player)) {
+            return;
+        }
+        LoadoutManager manager = LoadoutManager.get(player.server);
+        event.getDrops().removeIf(drop -> {
+            ItemStack stack = drop.getItem();
+            if (!manager.isProtected(stack) || isOwnLoadoutGear(player, manager, stack)) {
+                return false;
+            }
+            player.getInventory().add(stack); // shrinks the stack by what fitted
+            return stack.isEmpty();
+        });
+    }
+
+    @SubscribeEvent
+    public static void onPlayerClone(PlayerEvent.Clone event) {
+        Player original = event.getOriginal();
+        // In the other cases vanilla has already copied the whole inventory.
+        if (!event.isWasDeath() || !(event.getEntity() instanceof ServerPlayer player) || original.isSpectator()
+                || player.level().getGameRules().getBoolean(GameRules.RULE_KEEPINVENTORY)) {
+            return;
+        }
+        LoadoutManager manager = LoadoutManager.get(player.server);
+        for (ItemStack stack : original.getInventory().items) {
+            if (manager.isProtected(stack)) {
+                // Not into the loadout's own hotbar slots, where a whitelisted item would be replaced.
+                NonNullList<ItemStack> items = player.getInventory().items;
+                int slot = items.size() - 1;
+                while (slot > LoadoutSlot.MELEE.hotbarIndex() && !items.get(slot).isEmpty()) {
+                    slot--;
+                }
+                if (slot > LoadoutSlot.MELEE.hotbarIndex()) {
+                    items.set(slot, stack.copy());
+                } else {
+                    player.getInventory().add(stack.copy());
+                }
+            }
+        }
+    }
+
+    private static boolean isOwnLoadoutGear(ServerPlayer player, LoadoutManager manager, ItemStack stack) {
+        PersonalLoadout loadout = manager.getPersonalLoadout(player.getUUID());
+        return loadout != null && Arrays.stream(LoadoutSlot.values()).anyMatch(slot -> isSameItem(manager, loadout.get(slot), stack));
+    }
+
+    private static boolean isSameItem(LoadoutManager manager, @Nullable ResourceLocation id, ItemStack stack) {
+        ItemStack resolved = id == null ? null : ItemResolver.resolve(id, manager.getItemVariants());
+        return resolved != null && ItemResolver.idOf(resolved).equals(ItemResolver.idOf(stack));
+    }
+
     @SubscribeEvent
     public static void onPlayerRespawn(PlayerEvent.PlayerRespawnEvent event) {
         if (event.isEndConquered() || !(event.getEntity() instanceof ServerPlayer player)) {
@@ -296,62 +539,97 @@ public final class ServerEvents {
             removePlacedDevices(player);
         }
         LoadoutManager manager = LoadoutManager.get(player.server);
+        manager.forgetCounted(player.getUUID());
         // Matches equip-on-respawn's own convention: a player who has never touched their
         // loadout is left alone entirely, by both the clear and the equip below. The spawn
         // kit is deliberately outside this gate - it's not part of the loadout system at
         // all, so it applies to every respawning player unconditionally. Same for the
         // loadouts-enabled kill-switch (see /class disable) - a disabled system means no
         // clear and no equip, but the spawn kit still runs.
+        ResourceLocation[] slots = null;
         if (manager.isLoadoutsEnabled() && manager.getPersonalLoadout(player.getUUID()) != null) {
             if (Config.CLEAR_INVENTORY_ON_DEATH.get()) {
                 clearInventoryExceptProtected(player, manager, false);
             }
-            grantAmmoForSlots(player, equipLoadout(player, manager), manager);
+            slots = equipLoadout(player, manager);
         }
-        grantSpawnKit(player, manager);
+        grantExtras(player, slots, manager);
     }
 
-    /** Shared by respawn and the immediate-equip path below - grants each slot's configured ammo (any number of distinct ammo item types), if any. */
-    private static void grantAmmoForSlots(ServerPlayer player, ResourceLocation[] slots, LoadoutManager manager) {
+    /**
+     * Shared by respawn and the immediate-equip path below - grants each equipped slot's configured ammo
+     * (any number of distinct ammo item types; {@code slots} null = no loadout), then every OP-curated spawn kit entry.
+     */
+    private static void grantExtras(ServerPlayer player, @Nullable ResourceLocation[] slots, LoadoutManager manager) {
+        Map<ResourceLocation, Integer> kept = new HashMap<>();
         LoadoutSlot[] slotKeys = LoadoutSlot.values();
-        for (int i = 0; i < slots.length; i++) {
+        for (int i = 0; slots != null && i < slots.length; i++) {
             if (slots[i] != null) {
-                for (Map.Entry<ResourceLocation, Integer> grant : manager.getAmmoGrants(slotKeys[i], slots[i]).entrySet()) {
-                    giveItem(player, grant.getKey(), grant.getValue(), manager, false);
-                }
+                manager.getAmmoGrants(slotKeys[i], slots[i]).forEach((id, count) -> grant(player, id, count, manager, false, slots, kept));
             }
         }
+        manager.getSpawnKit().forEach((id, count) -> grant(player, id, count, manager, true, slots, kept));
     }
 
-    /** Gives every OP-curated spawn kit entry to the player, unconditionally, on every respawn. */
-    private static void grantSpawnKit(ServerPlayer player, LoadoutManager manager) {
-        for (var entry : manager.getSpawnKit().entrySet()) {
-            giveItem(player, entry.getKey(), entry.getValue(), manager, true);
+    /**
+     * Protected items survive the clear, so they are only topped up, or they would pile up with every death.
+     * {@code kept}: how many the player had of each, minus what earlier grants already counted.
+     */
+    private static void grant(ServerPlayer player, ResourceLocation id, int count, LoadoutManager manager, boolean preferHotbar,
+            @Nullable ResourceLocation[] equipped, Map<ResourceLocation, Integer> kept) {
+        ItemStack stack = ItemResolver.resolve(id, manager.getItemVariants());
+        if (stack != null && manager.isProtected(stack)) {
+            int had = kept.computeIfAbsent(id, i -> countOutsideLoadout(player, stack, equipped));
+            int wanted = stack.getMaxStackSize() == 1 ? 1 : count; // see giveItem
+            kept.put(id, Math.max(0, had - wanted));
+            count = Math.max(0, wanted - had);
         }
+        if (count > 0) {
+            giveItem(player, id, count, manager, preferHotbar);
+        }
+    }
+
+    // ponytail: exact match, so a used TACZ ammo box (its count is in its data) doesn't count as kept.
+    private static int countOutsideLoadout(ServerPlayer player, ItemStack like, @Nullable ResourceLocation[] equipped) {
+        Inventory inventory = player.getInventory();
+        Set<Integer> loadout = new HashSet<>(); // hotbar slots that just got the loadout's own item
+        for (LoadoutSlot slot : LoadoutSlot.values()) {
+            if (equipped != null && equipped[slot.ordinal()] != null && slot.equipmentSlot() == null) {
+                loadout.add(slot.hotbarIndex());
+            }
+        }
+        int count = 0;
+        for (int i = 0; i < inventory.items.size(); i++) {
+            if (loadout.contains(i)) {
+                continue;
+            }
+            count += ItemStack.isSameItemSameComponents(inventory.items.get(i), like) ? inventory.items.get(i).getCount() : 0;
+        }
+        ItemStack offhand = inventory.offhand.get(0);
+        return count + (ItemStack.isSameItemSameComponents(offhand, like) ? offhand.getCount() : 0);
     }
 
     /**
      * Wipes the player's entire inventory (main inventory, armor, offhand) except items
      * whose base type is on the OP-curated protected-items list, before the loadout is
      * re-equipped over it. Meant to be paired with the {@code keepInventory} gamerule
-     * turned on - if it's off, vanilla already dropped (and permanently lost) everything,
-     * protected or not, before this event ever fires.
+     * turned on - if it's off, only the protected items are left by now (see {@link #onPlayerDrops}).
      */
     private static void clearInventoryExceptProtected(ServerPlayer player, LoadoutManager manager, boolean keepAmmoBox) {
         Inventory inventory = player.getInventory();
-        clearExceptProtected(inventory.items, manager, keepAmmoBox);
-        clearExceptProtected(inventory.armor, manager, keepAmmoBox);
-        clearExceptProtected(inventory.offhand, manager, keepAmmoBox);
+        clearExceptProtected(player, inventory.items, manager, keepAmmoBox);
+        clearExceptProtected(player, inventory.armor, manager, keepAmmoBox);
+        clearExceptProtected(player, inventory.offhand, manager, keepAmmoBox);
     }
 
-    private static void clearExceptProtected(NonNullList<ItemStack> slots, LoadoutManager manager, boolean keepAmmoBox) {
+    private static void clearExceptProtected(ServerPlayer player, NonNullList<ItemStack> slots, LoadoutManager manager, boolean keepAmmoBox) {
         for (int i = 0; i < slots.size(); i++) {
             ItemStack stack = slots.get(i);
             if (stack.isEmpty() || (keepAmmoBox && stack.is(ModRegistry.AMMO_PACK_ITEM.get()))) {
                 continue;
             }
-            ResourceLocation itemId = BuiltInRegistries.ITEM.getKey(stack.getItem());
-            if (itemId == null || !manager.isProtectedItem(itemId)) {
+            // The loadout's own gear is handed out anew right after this, so keeping it would double it.
+            if (!manager.isProtected(stack) || isOwnLoadoutGear(player, manager, stack)) {
                 slots.set(i, ItemStack.EMPTY);
             }
         }
@@ -372,7 +650,7 @@ public final class ServerEvents {
      * ClassCommand}'s assign/select/clear handlers so a player's gear takes
      * effect immediately while alive (e.g. via the loadout station), not
      * only the next time they die. Doesn't grant ammo itself - callers pass
-     * the returned slot array into {@link #grantAmmoForSlots} for that.
+     * the returned slot array into {@link #grantExtras} for that.
      *
      * <p>A slot whose saved item has since been removed from that slot's
      * whitelist (an OP edit after the player picked it, or a deleted "add
@@ -409,6 +687,7 @@ public final class ServerEvents {
         }
         LoadoutSlot[] slotKeys = LoadoutSlot.values();
         ResourceLocation[] slots = new ResourceLocation[slotKeys.length];
+        List<ItemStack> displaced = new ArrayList<>();
         for (int i = 0; i < slotKeys.length; i++) {
             LoadoutSlot slot = slotKeys[i];
             ResourceLocation id = loadout.get(slot);
@@ -426,13 +705,40 @@ public final class ServerEvents {
             ItemStack stack = id == null ? null : ItemResolver.resolve(id, manager.getItemVariants());
             if (stack == null) {
                 stack = ItemStack.EMPTY;
+            } else if (!manager.isLocked(player.getUUID(), slot)) {
+                // stack is a fresh copy, so this never touches a shared variant tag.
+                // Chosen but not yet bought parts stay off the gun.
+                if (TaczCompat.applyAttachments(stack, manager.unlockedOnly(player.getUUID(), ItemResolver.idOf(stack),
+                        manager.getAttachments(player.getUUID(), id)), manager.getAllowedAttachments())) {
+                    TaczCompat.lockAttachments(stack);
+                }
             }
             EquipmentSlot eq = slot.equipmentSlot();
+            ItemStack old = eq != null ? player.getItemBySlot(eq) : player.getInventory().getItem(slot.hotbarIndex());
+            // Loadout gear is replaced as always, or switching guns would pile up free ones.
+            if (manager.isProtected(old) && !isOwnLoadoutGear(player, manager, old)
+                    && manager.getWhitelist(slot).stream().noneMatch(w -> isSameItem(manager, w, old))) {
+                if (stack.isEmpty()) {
+                    continue; // nothing to put here, so it can stay
+                }
+                displaced.add(old);
+            }
             if (eq != null) {
                 player.setItemSlot(eq, stack);
             } else {
                 player.getInventory().setItem(slot.hotbarIndex(), stack);
             }
+            if (!stack.isEmpty() && !manager.isLocked(player.getUUID(), slot)) {
+                manager.countUse(player.getUUID(), slot, id, stack);
+            }
+        }
+        for (ItemStack stack : displaced) {
+            if (!player.getInventory().add(stack) || !stack.isEmpty()) {
+                player.drop(stack, false);
+            }
+        }
+        if (!manager.getAllowedAttachments().isEmpty()) {
+            TaczCompat.refreshHeldGun(player);
         }
         return slots;
     }
@@ -459,11 +765,7 @@ public final class ServerEvents {
             clearInventoryExceptProtected(player, manager, ammoBox);
         }
         removePlacedDevices(player);
-        ResourceLocation[] slots = equipLoadout(player, manager, ammoBox);
-        if (slots != null) {
-            grantAmmoForSlots(player, slots, manager);
-        }
-        grantSpawnKit(player, manager);
+        grantExtras(player, equipLoadout(player, manager, ammoBox), manager);
     }
 
     /**
@@ -507,6 +809,29 @@ public final class ServerEvents {
      */
     private static void giveItem(ServerPlayer player, ResourceLocation itemId, int count, LoadoutManager manager, boolean preferHotbar) {
         giveItem(player, itemId, count, manager, preferHotbar, false);
+    }
+
+    /** A trial copy of {@code gunId} with every part the player chose for it, paid for or not; replaces their earlier trial copy. */
+    public static void giveTrialGun(ServerPlayer player, ResourceLocation gunId, LoadoutManager manager) {
+        ItemStack gun = ItemResolver.resolve(gunId, manager.getItemVariants());
+        if (gun == null) {
+            return;
+        }
+        if (TaczCompat.applyAttachments(gun, manager.getAttachments(player.getUUID(), gunId), manager.getAllowedAttachments())) {
+            TaczCompat.lockAttachments(gun); // else the unpaid parts could be taken off
+        }
+        ShopTrials.mark(gun);
+        Inventory inventory = player.getInventory();
+        for (int i = 0; i < inventory.getContainerSize(); i++) {
+            ItemStack old = inventory.getItem(i);
+            if (ShopTrials.isTrial(old) && ItemResolver.idOf(gun).equals(ItemResolver.idOf(old))) {
+                inventory.setItem(i, gun);
+                TaczCompat.refreshHeldGun(player);
+                return;
+            }
+        }
+        giveOrDrop(player, gun, true);
+        TaczCompat.refreshHeldGun(player);
     }
 
     /** {@code trial} marks the given stacks as shop trial items (see {@link ShopTrials}). */
