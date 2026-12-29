@@ -57,7 +57,13 @@ public final class ItemResolver {
     @Nullable
     public static ItemStack resolve(ResourceLocation id, @Nullable Map<ResourceLocation, CompoundTag> variants) {
         CompoundTag saved = variants == null ? null : variants.get(id);
-        return saved != null ? ItemStack.of(saved).copy() : resolve(id);
+        if (saved == null) {
+            return resolve(id);
+        }
+        ItemStack stack = ItemStack.of(saved).copy();
+        // The item itself, or the TACZ gun/ammo it stands for, may be gone since it was registered.
+        ResourceLocation tacz = TaczCompat.idOf(stack);
+        return stack.isEmpty() || tacz != null && !TaczCompat.isGunId(tacz) && !TaczCompat.isAmmoId(tacz) ? null : stack;
     }
 
     /** True if the saved slot id is the placeable ammo box (directly, or a held-item variant whose stack is one). Usable on both sides. */
@@ -74,6 +80,17 @@ public final class ItemResolver {
 
     public static boolean isAvailable(ResourceLocation id) {
         return TaczCompat.isGunId(id) || TaczCompat.isAmmoId(id) || ForgeRegistries.ITEMS.containsKey(id);
+    }
+
+    /** False once a registered item is gone: its mod or gun pack was removed, or the held-item registration deleted. */
+    public static boolean isAvailable(ResourceLocation id, Map<ResourceLocation, CompoundTag> variants) {
+        return variants.containsKey(id) ? resolve(id, variants) != null : isAvailable(id);
+    }
+
+    /** The id {@link #resolve(ResourceLocation)} would need to build this kind of stack: a TACZ gun/ammo id, else the item's own. */
+    public static ResourceLocation idOf(ItemStack stack) {
+        ResourceLocation id = TaczCompat.idOf(stack);
+        return id != null ? id : ForgeRegistries.ITEMS.getKey(stack.getItem());
     }
 
     private ItemResolver() {}

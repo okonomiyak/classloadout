@@ -9,12 +9,14 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import uk.iwaservice.classloadout.client.LoadoutClientData;
 import uk.iwaservice.classloadout.loadout.LoadoutSlot;
+import uk.iwaservice.classloadout.loadout.ShopTrials;
 import uk.iwaservice.classloadout.compat.ItemZoomerCompat;
+import uk.iwaservice.classloadout.network.NetworkHandler;
 
 import javax.annotation.Nullable;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -52,6 +54,7 @@ public class ShopScreen extends Screen {
     private static final int COLOR_CARD_LINE = FlatButton.COLOR_CARD_LINE;
     private static final int COLOR_OWNED = 0xFF55FF55;
     private static final int COLOR_UNAFFORDABLE = 0xFFFF5555;
+    private static final int COLOR_SALE = 0xFF55FFFF;
 
     /** One filter chip; {@code x}/{@code w} are laid out in init(). */
     private record Chip(Component label, boolean active, Runnable action, int x, int y, int w) {}
@@ -61,6 +64,8 @@ public class ShopScreen extends Screen {
 
     @Nullable
     private LoadoutSlot selectedSlot = null;
+    /** The "Sale" chip (only there while a sale is on). */
+    private boolean saleOnly;
     private List<ResourceLocation> allShopItems = List.of();
     private List<ResourceLocation> shopItems = List.of();
 
@@ -101,19 +106,35 @@ public class ShopScreen extends Screen {
         int right = panelLeft + panelWidth;
         dataRevision = LoadoutClientData.getRevision();
 
-        allShopItems = new ArrayList<>(LoadoutClientData.getPrices().keySet());
+        // Sale items first.
+        List<ResourceLocation> sale = LoadoutClientData.getSaleItems();
+        LinkedHashSet<ResourceLocation> ordered = new LinkedHashSet<>(sale);
+        ordered.retainAll(LoadoutClientData.getPrices().keySet());
+        ordered.addAll(LoadoutClientData.getPrices().keySet());
+        // Same rule as LoadoutManager#isUsable.
+        ordered.removeIf(loc -> LoadoutClientData.displayStack(loc) == null || LoadoutClientData.isBanned(loc)
+                || LoadoutClientData.isWhitelistEnabled() && !ItemCatalog.allowedInAnySlot(loc));
+        allShopItems = new ArrayList<>(ordered);
+        saleOnly &= !sale.isEmpty();
 
         chips.clear();
         chipY = panelTop + 20;
         int cx = panelLeft + PAD;
         int cy = chipY;
-        cx = addChip(cx, cy, Component.translatable("classloadout.gui.category_all"), selectedSlot == null, () -> selectSlot(null));
+        cx = addChip(cx, cy, Component.translatable("classloadout.gui.category_all"), selectedSlot == null && !saleOnly, () -> selectSlot(null));
         for (LoadoutSlot slot : LoadoutSlot.values()) {
             if (slot == LoadoutSlot.HELMET) { // armor chips wrap to a second row
                 cx = panelLeft + PAD;
                 cy += CHIP_H + 2;
             }
             cx = addChip(cx, cy, Component.translatable("classloadout.gui.slot_" + slot.key()), selectedSlot == slot, () -> selectSlot(slot));
+        }
+        if (!sale.isEmpty()) {
+            addChip(cx, cy, Component.translatable("classloadout.gui.shop_sale"), saleOnly, () -> {
+                saleOnly = true;
+                selectedSlot = null;
+                this.init(this.minecraft, this.width, this.height);
+            });
         }
         chipBottom = cy + CHIP_H;
 
@@ -146,14 +167,17 @@ public class ShopScreen extends Screen {
     }
 
     private void selectSlot(@Nullable LoadoutSlot slot) {
-        if (slot != selectedSlot) {
+        if (slot != selectedSlot || saleOnly) {
+            saleOnly = false;
             selectedSlot = slot;
             this.init(this.minecraft, this.width, this.height);
         }
     }
 
     private void updateShown() {
-        if (selectedSlot == null) {
+        if (saleOnly) {
+            shopItems = allShopItems.stream().filter(LoadoutClientData.getSaleItems()::contains).toList();
+        } else if (selectedSlot == null) {
             shopItems = allShopItems;
         } else {
             List<ResourceLocation> whitelist = LoadoutClientData.getWhitelist(selectedSlot);
@@ -207,10 +231,14 @@ public class ShopScreen extends Screen {
             ResourceLocation item = shopItems.get(index);
             if (button == 1 && !LoadoutClientData.isPurchased(item)) {
                 command("class trial " + item);
+                ItemStack gun = LoadoutClientData.displayStack(item);
+                if (gun != null && ShopTrials.canTrial(minecraft.player) && AttachmentScreen.hasChoices(gun)) {
+                    minecraft.setScreen(new AttachmentScreen(this, item));
+                }
                 return true;
             }
             if (!LoadoutClientData.isPurchased(item)
-                    && LoadoutClientData.getPoints() >= LoadoutClientData.getPrices().getOrDefault(item, 0)) {
+                    && LoadoutClientData.getPoints() >= LoadoutClientData.getBuyPrice(item)) {
                 command("class buy " + item);
             }
             return true;
@@ -229,7 +257,7 @@ public class ShopScreen extends Screen {
 
     private void command(String cmd) {
         if (minecraft != null && minecraft.player != null) {
-            minecraft.player.connection.sendCommand(cmd);
+            NetworkHandler.sendPlayerAction(cmd);
         }
     }
 
@@ -265,7 +293,6 @@ public class ShopScreen extends Screen {
                     l + PAD, gridTop, COLOR_TEXT_DIM, false);
         }
 
-        Map<ResourceLocation, Integer> prices = LoadoutClientData.getPrices();
         int points = LoadoutClientData.getPoints();
 
         graphics.enableScissor(gridLeft, gridTop, gridLeft + gridWidth, gridTop + gridHeight);
@@ -280,7 +307,8 @@ public class ShopScreen extends Screen {
                 continue;
             }
             ResourceLocation loc = shopItems.get(index);
-            int price = prices.getOrDefault(loc, 0);
+            int price = LoadoutClientData.getBuyPrice(loc);
+            boolean onSale = LoadoutClientData.getSaleItems().contains(loc);
             boolean owned = LoadoutClientData.isPurchased(loc);
             boolean affordable = points >= price;
             boolean hovered = mouseX >= x && mouseX < x + CARD_W && mouseY >= y && mouseY < y + CARD_H
@@ -293,7 +321,8 @@ public class ShopScreen extends Screen {
             graphics.renderItem(stack, x + (CARD_W - 16) / 2, y + 3);
             Component priceText = owned ? Component.translatable("classloadout.gui.shop_owned")
                     : Component.literal(Integer.toString(price));
-            int priceColor = owned ? COLOR_OWNED : (affordable ? COLOR_TEXT : COLOR_UNAFFORDABLE);
+            // An unaffordable sale item keeps the sale colour; the red outline already says it.
+            int priceColor = owned ? COLOR_OWNED : onSale ? COLOR_SALE : affordable ? COLOR_TEXT : COLOR_UNAFFORDABLE;
             graphics.drawString(this.font, priceText, x + (CARD_W - this.font.width(priceText)) / 2, y + CARD_H - 11,
                     priceColor, true);
             if (hovered) {
@@ -317,13 +346,18 @@ public class ShopScreen extends Screen {
 
         ItemZoomerCompat.hover(this, hoveredStack, panelLeft, panelTop, panelWidth, panelHeight);
         if (hoveredStack != null) {
-            int price = prices.getOrDefault(hoveredItem, 0);
+            int price = LoadoutClientData.getBuyPrice(hoveredItem);
             Component name = hoveredStack.getHoverName().copy().append(LoadoutClientData.isPurchased(hoveredItem)
                     ? Component.translatable("classloadout.gui.shop_owned_tooltip")
                     : Component.translatable("classloadout.gui.shop_price_tooltip", price));
             List<Component> lines = new ArrayList<>();
             lines.add(name);
             if (!LoadoutClientData.isPurchased(hoveredItem)) {
+                if (LoadoutClientData.getSaleItems().contains(hoveredItem)) {
+                    lines.add(Component.translatable("classloadout.gui.shop_sale_tooltip",
+                            LoadoutClientData.getPrices().getOrDefault(hoveredItem, 0), LoadoutClientData.getSalePercent())
+                            .withStyle(ChatFormatting.AQUA));
+                }
                 lines.add(Component.translatable("classloadout.gui.shop_trial_hint").withStyle(ChatFormatting.GRAY));
             }
             graphics.renderTooltip(this.font, lines, Optional.empty(), hoveredX, hoveredY);

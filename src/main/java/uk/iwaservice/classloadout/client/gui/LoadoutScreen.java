@@ -1,5 +1,6 @@
 package uk.iwaservice.classloadout.client.gui;
 
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
@@ -11,13 +12,19 @@ import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.item.ItemStack;
 import uk.iwaservice.classloadout.ItemResolver;
 import uk.iwaservice.classloadout.client.LoadoutClientData;
+import uk.iwaservice.classloadout.loadout.LoadoutManager;
 import uk.iwaservice.classloadout.loadout.LoadoutSlot;
 import uk.iwaservice.classloadout.network.LoadoutSyncPacket;
 import uk.iwaservice.classloadout.compat.ItemZoomerCompat;
+import uk.iwaservice.classloadout.compat.TaczCompat;
+import uk.iwaservice.classloadout.network.NetworkHandler;
 
 import javax.annotation.Nullable;
 import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -61,7 +68,7 @@ public class LoadoutScreen extends Screen {
     private record Row(Component label, int y, Runnable apply, @Nullable Runnable code, @Nullable Runnable delete) {}
 
     private final Screen returnTo;
-    /** True (the regular loadout station / death screen): changes equip into the hotbar right away. False (the deferred loadout locker): only the saved data changes, taking effect on the next respawn. */
+    /** True (the regular loadout station / death screen): changes are equipped as soon as the screen is closed. False (the deferred loadout locker): only the saved data changes, taking effect on the next respawn. */
     private final boolean immediate;
     /** Opened via a placed ammo box: every command gets " ammobox" appended and slots holding the box are untouchable. */
     private final boolean ammoBox;
@@ -71,6 +78,8 @@ public class LoadoutScreen extends Screen {
     private final List<Hit> hits = new ArrayList<>();
     private final List<Row> rows = new ArrayList<>();
     private Tab selectedTab = Tab.PRESETS;
+    /** What each card shows, the player's attachments included; rebuilt by init(). */
+    private final Map<LoadoutSlot, ItemStack> cardStacks = new EnumMap<>(LoadoutSlot.class);
 
     private int panelWidth;
     private int panelLeft;
@@ -134,6 +143,25 @@ public class LoadoutScreen extends Screen {
         for (int i = 0; i < 4; i++) {
             cards.add(new Card(armor[i], "classloadout.gui.slot_" + armorKeys[i], cx + i * (ARMOR + GAP), ay, ARMOR, ARMOR));
         }
+        cardStacks.clear();
+        LoadoutSyncPacket.PersonalData personal = LoadoutClientData.getPersonal();
+        for (Card c : cards) {
+            ResourceLocation loc = shownLoc(c.slot(), locFor(personal, c.slot()));
+            ItemStack stack = loc == null ? null : LoadoutClientData.displayStack(loc);
+            if (stack == null) {
+                continue;
+            }
+            boolean gun = c.h() == CARD_H && !LoadoutClientData.isLocked(c.slot()) && TaczCompat.isGun(stack);
+            if (gun) {
+                stack = withAttachments(loc, stack);
+                if (!(ammoBox && isAmmoBoxSlot(c.slot())) && AttachmentScreen.hasChoices(stack)) {
+                    // In the gap between the icon and the slot label.
+                    addRenderableWidget(new FlatButton(Component.translatable("classloadout.gui.attach_button"),
+                            b -> minecraft.setScreen(new AttachmentScreen(this, c.slot(), loc)), c.x() + 4, c.y() + 38, c.w() - 8, 10));
+                }
+            }
+            cardStacks.put(c.slot(), stack);
+        }
         // Picker is unrestricted (full catalog, purchase gate included) while an OP has temporarily disabled whitelist enforcement - see LoadoutManager#isWhitelistEnabled.
         for (Card c : cards) {
             if (ammoBox && isAmmoBoxSlot(c.slot())) {
@@ -141,7 +169,8 @@ public class LoadoutScreen extends Screen {
             }
             hits.add(new Hit(c.x(), c.y(), c.w(), c.h(), () -> minecraft.setScreen(new ItemPickerScreen(this,
                     loc -> command("class assign " + c.slot().key() + " " + loc),
-                    LoadoutClientData.isWhitelistEnabled() ? purchasable(LoadoutClientData.getWhitelist(c.slot())) : null))));
+                    LoadoutClientData.isWhitelistEnabled() ? purchasable(LoadoutClientData.getWhitelist(c.slot())) : null)
+                    .compareWith(shownLoc(c.slot(), locFor(LoadoutClientData.getPersonal(), c.slot()))))));
         }
 
         // [Resupply (ammo box only)] / Shop / Unselect / Close, right of the armor row.
@@ -153,7 +182,7 @@ public class LoadoutScreen extends Screen {
         if (ammoBox) {
             // Re-equips the unchanged loadout - the re-equip's ammo grant is the resupply.
             addRenderableWidget(new FlatButton(Component.translatable("classloadout.gui.ammo_box_keep"),
-                    b -> { command("class resupply"); minecraft.setScreen(returnTo); }, btnX - btnW - GAP, btnY, btnW, 20));
+                    b -> { command("class resupply"); pendingEquip = null; minecraft.setScreen(returnTo); }, btnX - btnW - GAP, btnY, btnW, 20));
         }
         addRenderableWidget(new FlatButton(Component.translatable("classloadout.gui.shop_button"),
                 b -> minecraft.setScreen(new ShopScreen(this)), btnX, btnY, btnW, 20));
@@ -178,6 +207,12 @@ public class LoadoutScreen extends Screen {
         int y = listTop;
         switch (selectedTab) {
             case PRESETS -> {
+                rows.add(new Row(Component.translatable("classloadout.gui.random_loadout"), y, () -> command("class random"), null, null));
+                y += ROW_H;
+                if (canUndoRandom) {
+                    rows.add(new Row(Component.translatable("classloadout.gui.random_undo"), y, () -> command("class random undo"), null, null));
+                    y += ROW_H;
+                }
                 for (LoadoutSyncPacket.Entry e : LoadoutClientData.getClasses()) {
                     rows.add(new Row(Component.literal(e.name()), y, () -> command("class select " + e.id()), null, null));
                     y += ROW_H;
@@ -272,9 +307,34 @@ public class LoadoutScreen extends Screen {
         return result;
     }
 
-    private void command(String cmd) {
+    /** The equip to ask for once the player has left the mod's screens. */
+    @Nullable
+    private static String pendingEquip;
+    /** The last change of the slots was "random"; the server checks it again. */
+    private static boolean canUndoRandom;
+
+    /** Every client tick: equips once for all the changes, however the screen was closed. */
+    public static void equipOnceClosed(Minecraft minecraft) {
+        if (pendingEquip == null || (minecraft.screen != null
+                && minecraft.screen.getClass().getPackageName().equals(LoadoutScreen.class.getPackageName()))) {
+            return;
+        }
+        if (minecraft.player != null) {
+            NetworkHandler.sendPlayerAction(pendingEquip);
+        }
+        pendingEquip = null;
+    }
+
+    /** Only saves the change, see {@link #equipOnceClosed}. */
+    void command(String cmd) {
         if (minecraft != null && minecraft.player != null) {
-            minecraft.player.connection.sendCommand(ammoBox ? cmd + " ammobox" : immediate ? cmd : cmd + " defer");
+            NetworkHandler.sendPlayerAction(ammoBox ? cmd + " ammobox" : cmd);
+            if (!cmd.startsWith("class attach")) {
+                canUndoRandom = cmd.equals("class random");
+            }
+            if (immediate) {
+                pendingEquip = ammoBox ? "class equip ammobox" : "class equip";
+            }
         }
     }
 
@@ -282,10 +342,10 @@ public class LoadoutScreen extends Screen {
         return ItemResolver.isAmmoBox(locFor(LoadoutClientData.getPersonal(), slot), LoadoutClientData.getItemVariants());
     }
 
-    /** Same as {@link #command}, but without the immediate/defer suffixing - for commands with no such variant (e.g. {@code /class mypreset delete}, which doesn't equip anything). */
+    /** Same as {@link #command}, but without the ammobox suffix or the later equip - for commands with no such variant (e.g. {@code /class mypreset delete}, which doesn't equip anything). */
     private void rawCommand(String cmd) {
         if (minecraft != null && minecraft.player != null) {
-            minecraft.player.connection.sendCommand(cmd);
+            NetworkHandler.sendPlayerAction(cmd);
         }
     }
 
@@ -363,10 +423,62 @@ public class LoadoutScreen extends Screen {
 
         ItemZoomerCompat.hover(this, hoveredIcon, panelLeft, panelTop, panelWidth, panelHeight);
         super.render(graphics, mouseX, mouseY, partialTick);
+        for (Card c : cards) {
+            if (mouseX >= c.x() && mouseX < c.x() + c.w() && mouseY >= c.y() && mouseY < c.y() + c.h()) {
+                attachmentTooltip(graphics, c.slot(), mouseX, mouseY);
+            }
+        }
+    }
+
+    private void attachmentTooltip(GuiGraphics graphics, LoadoutSlot slot, int mouseX, int mouseY) {
+        ItemStack stack = cardStacks.get(slot);
+        ResourceLocation loc = locFor(LoadoutClientData.getPersonal(), slot);
+        if (stack == null || loc == null || LoadoutClientData.isLocked(slot)) {
+            return;
+        }
+        List<Component> lines = new ArrayList<>();
+        LoadoutClientData.getAttachments(loc).forEach((type, id) -> {
+            ItemStack attachment = LoadoutClientData.getAllowedAttachments().contains(id) && TaczCompat.canAttach(stack, type, id)
+                    ? TaczCompat.buildAttachmentStack(id) : null;
+            if (attachment != null) {
+                lines.add(Component.translatable("classloadout.gui.attachment_type." + type)
+                        .append(": ").append(attachment.getHoverName())
+                        .append(LoadoutClientData.isUnlocked(stack, id) ? Component.empty()
+                                : Component.translatable("classloadout.gui.attach_locked_suffix"))
+                        .withStyle(ChatFormatting.GRAY));
+            }
+        });
+        if (!lines.isEmpty()) {
+            lines.add(0, stack.getHoverName());
+            graphics.renderComponentTooltip(this.font, lines, mouseX, mouseY);
+        }
+    }
+
+    /** {@code loc}, or null when the server wouldn't equip it (see {@link #drawCard}). */
+    @Nullable
+    private static ResourceLocation shownLoc(LoadoutSlot slot, @Nullable ResourceLocation loc) {
+        if (loc != null && !LoadoutClientData.isLocked(slot)) {
+            boolean whitelisted = !LoadoutClientData.isWhitelistEnabled() || LoadoutClientData.getWhitelist(slot).contains(loc);
+            int price = LoadoutClientData.getPrices().getOrDefault(loc, 0);
+            boolean purchased = price <= 0 || LoadoutClientData.isPurchased(loc);
+            if (!whitelisted || !purchased || LoadoutClientData.displayStack(loc) == null) {
+                return null;
+            }
+        }
+        return loc;
+    }
+
+    /** A copy of the gun {@code stack} (slot id {@code loc}) with the parts the player would really have on it. */
+    static ItemStack withAttachments(ResourceLocation loc, ItemStack stack) {
+        ItemStack gun = stack.copy();
+        Map<String, ResourceLocation> usable = LoadoutManager.effective(LoadoutClientData.getAttachments(loc),
+                id -> LoadoutClientData.isUnlocked(gun, id));
+        TaczCompat.applyAttachments(gun, usable, new HashSet<>(LoadoutClientData.getAllowedAttachments()));
+        return gun;
     }
 
     @Nullable
-    private static ResourceLocation locFor(LoadoutSyncPacket.PersonalData p, LoadoutSlot slot) {
+    static ResourceLocation locFor(LoadoutSyncPacket.PersonalData p, LoadoutSlot slot) {
         return switch (slot) {
             case MAIN -> p.main();
             case SIDEARM -> p.sidearm();
@@ -411,15 +523,8 @@ public class LoadoutScreen extends Screen {
         boolean hover = mouseX >= x && mouseX < x + w && mouseY >= y && mouseY < y + h;
         boolean locked = LoadoutClientData.isLocked(slot);
         FlatButton.drawCardFrame(graphics, x, y, w, h, hover);
-        if (loc != null && !locked) {
-            boolean whitelisted = !LoadoutClientData.isWhitelistEnabled() || LoadoutClientData.getWhitelist(slot).contains(loc);
-            int price = LoadoutClientData.getPrices().getOrDefault(loc, 0);
-            boolean purchased = price <= 0 || LoadoutClientData.isPurchased(loc);
-            if (!whitelisted || !purchased) {
-                loc = null;
-            }
-        }
-        ItemStack stack = loc != null ? LoadoutClientData.displayStack(loc) : null;
+        loc = shownLoc(slot, loc);
+        ItemStack stack = loc != null ? cardStacks.get(slot) : null;
         int size = weapon ? 2 * ICON : ICON;
         int ix = x + (w - size) / 2;
         int iy = weapon ? y + 6 : y + (h - ICON) / 2;

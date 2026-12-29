@@ -41,7 +41,10 @@ public record LoadoutSyncPacket(List<Entry> classes, PersonalData personal, Whit
                                 List<ResourceLocation> hammerBlocks, List<LoadoutSlot> lockedSlots,
                                 boolean whitelistEnabled, List<PriceEntry> prices, int points,
                                 List<ResourceLocation> purchasedItems, List<ResourceLocation> bannedItems,
-                                List<Entry> personalPresets, List<Entry> sharedPresets) {
+                                List<Entry> personalPresets, List<Entry> sharedPresets,
+                                List<ResourceLocation> allowedAttachments, CompoundTag attachments,
+                                List<PriceEntry> attachmentPrices, CompoundTag unlocks, CompoundTag customs,
+                                int saleCount, int salePercent, List<ResourceLocation> saleItems) {
 
     /** One OP-configured ammo grant: equipping {@code item} in {@code slot} also gives {@code count} of {@code ammoItem}. */
     public record AmmoGrantEntry(LoadoutSlot slot, ResourceLocation item, ResourceLocation ammoItem, int count) {
@@ -192,6 +195,18 @@ public record LoadoutSyncPacket(List<Entry> classes, PersonalData personal, Whit
         writeList(buf, msg.bannedItems);
         writeEntries(buf, msg.personalPresets);
         writeEntries(buf, msg.sharedPresets);
+        writeList(buf, msg.allowedAttachments);
+        buf.writeNbt(msg.attachments);
+        buf.writeVarInt(msg.attachmentPrices.size());
+        for (PriceEntry p : msg.attachmentPrices) {
+            buf.writeResourceLocation(p.item());
+            buf.writeVarInt(p.cost());
+        }
+        buf.writeNbt(msg.unlocks);
+        buf.writeNbt(msg.customs);
+        buf.writeVarInt(msg.saleCount);
+        buf.writeVarInt(msg.salePercent);
+        writeList(buf, msg.saleItems);
     }
 
     private static void writeEntries(FriendlyByteBuf buf, List<Entry> entries) {
@@ -288,9 +303,22 @@ public record LoadoutSyncPacket(List<Entry> classes, PersonalData personal, Whit
         List<ResourceLocation> bannedItems = readList(buf);
         List<Entry> personalPresets = readEntries(buf);
         List<Entry> sharedPresets = readEntries(buf);
+        List<ResourceLocation> allowedAttachments = readList(buf);
+        CompoundTag attachments = buf.readNbt();
+        int attachmentPriceCount = buf.readVarInt();
+        List<PriceEntry> attachmentPrices = new ArrayList<>(attachmentPriceCount);
+        for (int i = 0; i < attachmentPriceCount; i++) {
+            ResourceLocation item = buf.readResourceLocation();
+            attachmentPrices.add(new PriceEntry(item, buf.readVarInt()));
+        }
+        CompoundTag unlocks = buf.readNbt();
+        CompoundTag customs = buf.readNbt();
         return new LoadoutSyncPacket(classes, personal, whitelists, ammoGrants, variants, protectedItems, spawnKit,
                 hammerBlocks, lockedSlots, whitelistEnabled, prices, points, purchasedItems, bannedItems,
-                personalPresets, sharedPresets);
+                personalPresets, sharedPresets, allowedAttachments, attachments == null ? new CompoundTag() : attachments,
+                attachmentPrices, unlocks == null ? new CompoundTag() : unlocks,
+                customs == null ? new CompoundTag() : customs,
+                buf.readVarInt(), buf.readVarInt(), readList(buf));
     }
 
     private static void writeOptional(FriendlyByteBuf buf, @Nullable ResourceLocation loc) {

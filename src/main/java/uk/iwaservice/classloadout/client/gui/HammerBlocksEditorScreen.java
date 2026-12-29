@@ -39,6 +39,7 @@ public class HammerBlocksEditorScreen extends Screen {
     private List<ResourceLocation> allBlocks = List.of();
     private List<ResourceLocation> shown = List.of();
     private EditBox search;
+    private boolean addedOnly;
 
     private int panelWidth;
     private int panelLeft;
@@ -85,11 +86,14 @@ public class HammerBlocksEditorScreen extends Screen {
         int searchY = panelTop + HEADER_H + 6;
         String previousQuery = search != null ? search.getValue() : "";
         search = new EditBox(this.font, panelLeft + PAD, searchY,
-                panelWidth - 2 * PAD, SEARCH_H, Component.translatable("classloadout.gui.item_search"));
+                panelWidth - 2 * PAD - 88, SEARCH_H, Component.translatable("classloadout.gui.item_search"));
         search.setHint(Component.translatable("classloadout.gui.item_search"));
         search.setValue(previousQuery);
         search.setResponder(s -> updateShown());
         addRenderableWidget(search);
+        int tabX = panelLeft + panelWidth - PAD - 84;
+        addRenderableWidget(FlatButton.tab(Component.translatable("classloadout.gui.category_all"), b -> showAdded(false), tabX, searchY, 40, 20, () -> !addedOnly));
+        addRenderableWidget(FlatButton.tab(Component.translatable("classloadout.gui.category_added"), b -> showAdded(true), tabX + 44, searchY, 40, 20, () -> addedOnly));
 
         gridLeft = panelLeft + PAD;
         gridTop = searchY + SEARCH_H + 6;
@@ -98,7 +102,7 @@ public class HammerBlocksEditorScreen extends Screen {
         int closeWidth = (panelWidth - 2 * PAD - 4) * 2 / 3;
         int addHeldWidth = panelWidth - 2 * PAD - 4 - closeWidth;
         addRenderableWidget(new FlatButton(Component.translatable("classloadout.gui.close"), b -> onClose(), panelLeft + PAD, panelTop + panelHeight - PAD - 20, closeWidth, 20));
-        addRenderableWidget(new FlatButton(Component.translatable("classloadout.gui.whitelist_add_held"), b -> addHeldBlock(), panelLeft + PAD + closeWidth + 4, panelTop + panelHeight - PAD - 20, addHeldWidth, 20));
+        addRenderableWidget(new FlatButton(Component.translatable("classloadout.gui.whitelist_add_held"), b -> { addHeldBlock(); showAdded(true); }, panelLeft + PAD + closeWidth + 4, panelTop + panelHeight - PAD - 20, addHeldWidth, 20));
 
         updateShown();
     }
@@ -125,8 +129,15 @@ public class HammerBlocksEditorScreen extends Screen {
         }
     }
 
+    /** The "added" tab lists the saved entries themselves, so ones missing from the catalog (other mods' items) can be seen and removed too. */
+    private void showAdded(boolean added) {
+        addedOnly = added;
+        scrollOffset = 0;
+        updateShown();
+    }
+
     private void updateShown() {
-        shown = BlockCatalog.search(allBlocks, search.getValue());
+        shown = BlockCatalog.search(addedOnly ? LoadoutClientData.getHammerBlocks().stream().sorted(java.util.Comparator.comparing(ResourceLocation::toString)).toList() : allBlocks, search.getValue());
         int rows = (shown.size() + COLS - 1) / COLS;
         int contentHeight = rows * CELL;
         maxScroll = Math.max(0, contentHeight - gridHeight);

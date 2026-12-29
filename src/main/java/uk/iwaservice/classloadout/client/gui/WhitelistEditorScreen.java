@@ -48,7 +48,7 @@ public class WhitelistEditorScreen extends Screen {
 
     private static final int PAD = 10;
     private static final int HEADER_H = 24;
-    private static final int TAB_H = 20;
+    private static final int TAB_H = 16;
     private static final int CAT_H = 20;
     private static final int SEARCH_H = 20;
     private static final int CELL = 20;
@@ -113,7 +113,7 @@ public class WhitelistEditorScreen extends Screen {
 
     @Override
     protected void init() {
-        panelWidth = Math.max(PAD * 2 + COLS * CELL, 260);
+        panelWidth = Math.min(290, this.width - 16);
         panelHeight = Math.min(326, this.height - 32);
         panelLeft = (this.width - panelWidth) / 2;
         panelTop = (this.height - panelHeight) / 2;
@@ -124,13 +124,18 @@ public class WhitelistEditorScreen extends Screen {
         }
         addRenderableWidget(new FlatButton(Component.translatable("classloadout.gui.reload"), b -> reload(), panelLeft + panelWidth - PAD - 50, panelTop + (HEADER_H - 16) / 2, 50, 16));
 
-        int tabWidth = (panelWidth - 2 * PAD) / LoadoutSlot.values().length;
         int tabY = panelTop + HEADER_H + 4;
         int x = panelLeft + PAD;
         for (LoadoutSlot slot : LoadoutSlot.values()) {
-            LoadoutSlot captured = slot;
-            addRenderableWidget(FlatButton.tab(Component.translatable("classloadout.gui.slot_" + slot.key()), btn -> selectSlot(captured), x, tabY, tabWidth, TAB_H, () -> selectedSlot == captured));
-            x += tabWidth;
+            Component label = Component.translatable("classloadout.gui.slot_" + slot.key());
+            int w = this.font.width(label);
+            // Hotbar slots on one row, armor on the next; a label that still doesn't fit wraps too.
+            if (x > panelLeft + PAD && (slot == LoadoutSlot.HELMET || x + w > panelLeft + panelWidth - PAD)) {
+                x = panelLeft + PAD;
+                tabY += TAB_H;
+            }
+            addRenderableWidget(FlatButton.tab(label, btn -> selectSlot(slot), x, tabY, w, TAB_H, () -> selectedSlot == slot));
+            x += w + 6;
         }
 
         int catY = tabY + TAB_H + 6;

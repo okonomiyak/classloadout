@@ -1,5 +1,6 @@
 package uk.iwaservice.classloadout.loadout;
 
+import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.GlobalPos;
 import net.minecraft.core.registries.Registries;
@@ -7,6 +8,8 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
@@ -14,20 +17,30 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.saveddata.SavedData;
 import uk.iwaservice.classloadout.ClassLoadoutMod;
+import uk.iwaservice.classloadout.ItemResolver;
+import uk.iwaservice.classloadout.compat.TaczCompat;
+import uk.iwaservice.classloadout.network.OpenUsagePacket;
 import uk.iwaservice.classloadout.network.LoadoutSyncPacket;
 import uk.iwaservice.classloadout.network.NetworkHandler;
 
 import javax.annotation.Nullable;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.SplittableRandom;
 import java.util.UUID;
+import java.util.function.Predicate;
+import java.util.stream.Stream;
 
 /**
  * Server-authoritative registry of six things, persisted with the
@@ -113,6 +126,49 @@ public class LoadoutManager extends SavedData {
     private final Map<ResourceLocation, Integer> itemPrices = new LinkedHashMap<>();
     /** Per-player set of priced items permanently unlocked via {@code /class buy} - see {@link #canEquip}. */
     private final Map<UUID, Set<ResourceLocation>> purchasedItems = new HashMap<>();
+    /** OP-curated TACZ attachment ids players may put on their guns; empty = no customising. */
+    private final Set<ResourceLocation> allowedAttachments = new LinkedHashSet<>();
+    /** Per player: loadout gun id (as stored in the slot) -> attachment type -> attachment id. */
+    private final Map<UUID, Map<ResourceLocation, Map<String, ResourceLocation>>> attachments = new HashMap<>();
+    /** OP-set unlock price per attachment (see {@code /class attachments price}), absent = free. Not itemPrices: those show up in the shop. */
+    private final Map<ResourceLocation, Integer> attachmentPrices = new LinkedHashMap<>();
+    /** Per player: real gun id (never a variant id) -> attachments bought for that gun. */
+    private final Map<UUID, Map<ResourceLocation, Set<ResourceLocation>>> attachmentUnlocks = new HashMap<>();
+    /**
+     * Per player: gun id -> {Active: n, "m": the choices put away in custom m} for customs 0 to
+     * {@link #MAX_CUSTOMS} - 1. The active custom's choices live in {@link #attachments}, not here.
+     */
+    private final Map<UUID, CompoundTag> attachmentCustoms = new HashMap<>();
+    public static final int MAX_CUSTOMS = 3;
+    /** Share code -> gun customisation, oldest first. */
+    private final Map<String, AttachmentShare> attachmentShares = new LinkedHashMap<>();
+
+    /** Daily shop sale: how many priced items are reduced each day (0 = off) and by how much. */
+    private int saleCount;
+    private int salePercent = 20;
+    /** Sale day the clients were last brought up to date with; not persisted. */
+    private long saleSyncedDay = Long.MIN_VALUE;
+    /** Local hour a sale day starts at. */
+    private static final int SALE_HOUR = 8;
+    /** Personal/received preset id -> gun id -> the attachments saved with it. */
+    private final Map<UUID, Map<ResourceLocation, Map<String, ResourceLocation>>> presetAttachments = new HashMap<>();
+    /** Per slot: item -> lives it was brought into (see {@link #countUse}). */
+    private final Map<LoadoutSlot, Map<ResourceLocation, Integer>> usage = new EnumMap<>(LoadoutSlot.class);
+    private final Map<ResourceLocation, Integer> attachmentUsage = new LinkedHashMap<>();
+    private record RandomPick(PersonalLoadout before, PersonalLoadout after) {
+    }
+
+    /** Per player the last random loadout, for undoing it; not persisted. */
+    private final Map<UUID, RandomPick> randomPicks = new HashMap<>();
+    /** Per player and slot what was already counted this life; not persisted. */
+    private final Map<UUID, Map<LoadoutSlot, Set<ResourceLocation>>> counted = new HashMap<>();
+
+    public record AttachmentShare(ResourceLocation gun, Map<String, ResourceLocation> chosen) {
+    }
+
+    private static final int MAX_ATTACHMENT_SHARES = 1000;
+    /** No 0/O/1/I/L, so a code can be retyped from a screenshot. */
+    private static final String CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
     public static LoadoutManager get(MinecraftServer server) {
         return server.overworld().getDataStorage()
@@ -216,6 +272,70 @@ public class LoadoutManager extends SavedData {
         }
     }
 
+    // --- daily sale ---
+
+    public static long saleDay() {
+        return LocalDateTime.now().minusHours(SALE_HOUR).toLocalDate().toEpochDay();
+    }
+
+    /** The {@code count} items on sale on {@code day}: a pure function of the day and what is priced. */
+    public static List<ResourceLocation> saleItems(long day, Collection<ResourceLocation> priced, int count) {
+        if (count <= 0) {
+            return List.of();
+        }
+        return priced.stream().sorted(Comparator
+                        .<ResourceLocation>comparingLong(id -> new SplittableRandom(day * 0x9E3779B97F4A7C15L + id.toString().hashCode()).nextLong())
+                        .thenComparing(Comparator.naturalOrder()))
+                .limit(count).toList();
+    }
+
+    public static int salePrice(int price, int percent) {
+        return (int) Math.max(1, ((long) price * (100 - percent) + 99) / 100);
+    }
+
+    public List<ResourceLocation> getSaleItems() {
+        return saleCount <= 0 ? List.of() : saleItems(saleDay(), itemPrices.keySet().stream()
+                .filter(this::isUsable).toList(), saleCount);
+    }
+
+    /** Whether anyone could equip {@code item} at all: it exists, isn't banned, and some slot allows it. */
+    public boolean isUsable(ResourceLocation item) {
+        return ItemResolver.isAvailable(item, itemVariants) && !isBanned(item)
+                && Stream.of(LoadoutSlot.values()).anyMatch(slot -> isWhitelisted(slot, item));
+    }
+
+    public int getSaleCount() {
+        return saleCount;
+    }
+
+    public int getSalePercent() {
+        return salePercent;
+    }
+
+    /** What buying {@code item} costs right now; {@link #getPrice} stays the base price. */
+    public int getBuyPrice(ResourceLocation item) {
+        int price = getPrice(item);
+        return price > 0 && getSaleItems().contains(item) ? salePrice(price, salePercent) : price;
+    }
+
+    public void setSale(MinecraftServer server, int count, int percent) {
+        saleCount = Math.max(0, count);
+        salePercent = Math.max(1, Math.min(99, percent));
+        setDirty();
+        broadcastAll(server);
+    }
+
+    /** Brings the clients up to date once the sale day has rolled over. */
+    public void refreshSale(MinecraftServer server) {
+        long day = saleDay();
+        if (day != saleSyncedDay) {
+            saleSyncedDay = day;
+            if (saleCount > 0) {
+                broadcastAll(server);
+            }
+        }
+    }
+
     public boolean isPurchased(UUID player, ResourceLocation item) {
         Set<ResourceLocation> owned = purchasedItems.get(player);
         return owned != null && owned.contains(item);
@@ -239,8 +359,8 @@ public class LoadoutManager extends SavedData {
      * a slot's whitelist (or whitelist enforcement disabled) to actually be assignable there.
      */
     public PurchaseResult buy(MinecraftServer server, ServerPlayer player, ResourceLocation item) {
-        int price = getPrice(item);
-        if (price <= 0) {
+        int price = getBuyPrice(item);
+        if (price <= 0 || !isUsable(item)) {
             return PurchaseResult.NOT_FOR_SALE;
         }
         UUID uuid = player.getUUID();
@@ -401,8 +521,11 @@ public class LoadoutManager extends SavedData {
         return protectedItems;
     }
 
-    public boolean isProtectedItem(ResourceLocation item) {
-        return protectedItems.contains(item);
+    /** By specific TACZ gun/ammo id as picked in the editor, or by plain item id (for TACZ: every gun at once). */
+    public boolean isProtected(ItemStack stack) {
+        return !stack.isEmpty() && !protectedItems.isEmpty()
+                && (protectedItems.contains(ItemResolver.idOf(stack))
+                || protectedItems.contains(net.minecraftforge.registries.ForgeRegistries.ITEMS.getKey(stack.getItem())));
     }
 
     public void addProtectedItem(MinecraftServer server, ResourceLocation item) {
@@ -703,9 +826,143 @@ public class LoadoutManager extends SavedData {
 
     private void applySelfService(MinecraftServer server, ServerPlayer player, ClassDefinition def, boolean ammoBox) {
         PersonalLoadout current = personalLoadouts.getOrDefault(player.getUUID(), PersonalLoadout.EMPTY);
-        personalLoadouts.put(player.getUUID(), keepLockedSlots(player.getUUID(), current, PersonalLoadout.fromClass(def), ammoBox));
+        Set<LoadoutSlot> kept = keptSlots(player.getUUID(), current, ammoBox);
+        PersonalLoadout next = keepLockedSlots(player.getUUID(), current, PersonalLoadout.fromClass(def), ammoBox);
+        MutableComponent refused = Component.empty();
+        for (LoadoutSlot slot : LoadoutSlot.values()) {
+            // What the player can't equip (gone, banned, not allowed here, not bought) would leave the slot empty: keep what is there.
+            ResourceLocation id = kept.contains(slot) ? null : next.get(slot);
+            if (id != null && !(isUsable(id) && isWhitelisted(slot, id) && canEquip(player.getUUID(), id))) {
+                next = next.withSlot(slot, current.get(slot));
+                kept.add(slot);
+                refused.append(refused.getSiblings().isEmpty() ? "" : ", ")
+                        .append(Component.translatable("classloadout.gui.slot_" + slot.key()));
+            }
+        }
+        if (!refused.getSiblings().isEmpty()) {
+            player.sendSystemMessage(Component.translatable("classloadout.msg.preset_slots_kept", refused));
+        }
+        personalLoadouts.put(player.getUUID(), next);
+        applyPresetAttachments(player, def, kept);
         setDirty();
         sendTo(server, player);
+    }
+
+    /** Player self-service: something the player may equip, at random, in every slot that has a whitelist and isn't locked. */
+    public void randomSelfService(MinecraftServer server, ServerPlayer player, boolean ammoBox) {
+        UUID uuid = player.getUUID();
+        PersonalLoadout current = personalLoadouts.getOrDefault(uuid, PersonalLoadout.EMPTY);
+        PersonalLoadout next = current;
+        Set<LoadoutSlot> kept = keptSlots(uuid, next, ammoBox);
+        Set<ResourceLocation> used = new HashSet<>();
+        for (LoadoutSlot slot : LoadoutSlot.values()) {
+            if (kept.contains(slot)) {
+                continue;
+            }
+            List<ResourceLocation> choices = new ArrayList<>(getWhitelist(slot).stream()
+                    .filter(id -> isUsable(id) && canEquip(uuid, id) && !(ammoBox && ItemResolver.isAmmoBox(id, itemVariants))).toList());
+            if (choices.stream().anyMatch(id -> !used.contains(id))) {
+                choices.removeAll(used); // not the same gadget twice
+            }
+            if (!choices.isEmpty()) {
+                ResourceLocation pick = choices.get(player.getRandom().nextInt(choices.size()));
+                used.add(pick);
+                next = next.withSlot(slot, pick);
+            }
+        }
+        RandomPick last = randomPicks.get(uuid);
+        // Pressed again right away: undo still leads back to the player's own choice.
+        randomPicks.put(uuid, new RandomPick(last != null && last.after().equals(current) ? last.before() : current, next));
+        personalLoadouts.put(uuid, next);
+        setDirty();
+        sendTo(server, player);
+    }
+
+    /** Back to the loadout before {@link #randomSelfService}, unless it was changed since. */
+    public void undoRandom(MinecraftServer server, ServerPlayer player, boolean ammoBox) {
+        UUID uuid = player.getUUID();
+        RandomPick last = randomPicks.remove(uuid);
+        PersonalLoadout current = personalLoadouts.get(uuid);
+        if (last != null && last.after().equals(current)) {
+            personalLoadouts.put(uuid, keepLockedSlots(uuid, current, last.before(), ammoBox));
+            setDirty();
+            sendTo(server, player);
+        }
+    }
+
+    /** Takes over the attachments saved with {@code def} for every slot it really set, and says what is still to buy. */
+    private void applyPresetAttachments(ServerPlayer player, ClassDefinition def, Set<LoadoutSlot> kept) {
+        Map<ResourceLocation, Map<String, ResourceLocation>> parts = presetAttachments.get(def.id());
+        if (parts == null) {
+            return;
+        }
+        UUID uuid = player.getUUID();
+        PersonalLoadout preset = PersonalLoadout.fromClass(def);
+        Set<ResourceLocation> done = new HashSet<>();
+        int missing = 0;
+        long cost = 0;
+        for (LoadoutSlot slot : LoadoutSlot.values()) {
+            ResourceLocation id = preset.get(slot);
+            Map<String, ResourceLocation> stored = id == null || kept.contains(slot) ? null : parts.get(id);
+            ItemStack gun = stored == null || !done.add(id) ? null : ItemResolver.resolve(id, itemVariants);
+            if (gun == null || !TaczCompat.isGun(gun)) {
+                continue;
+            }
+            Map<String, ResourceLocation> want = usableAttachments(gun, stored);
+            if (want.isEmpty()) {
+                continue;
+            }
+            chooseAttachments(uuid, id, want);
+            ResourceLocation real = ItemResolver.idOf(gun);
+            List<ResourceLocation> locked = want.values().stream().filter(part -> !isUnlocked(uuid, real, part)).toList();
+            missing += locked.size();
+            cost += attachmentCost(locked);
+        }
+        if (missing > 0) {
+            player.sendSystemMessage(net.minecraft.network.chat.Component.translatable("classloadout.msg.preset_parts_locked", missing, cost));
+        }
+    }
+
+    /** Makes {@code want} the choices for {@code gun}: a custom that already holds them, else an empty one, else the active one. */
+    private void chooseAttachments(UUID uuid, ResourceLocation gun, Map<String, ResourceLocation> want) {
+        Map<String, ResourceLocation> current = getAttachments(uuid, gun);
+        if (withoutOwned(current).equals(want)) {
+            return;
+        }
+        CompoundTag own = attachmentCustoms.getOrDefault(uuid, new CompoundTag()).getCompound(gun.toString());
+        int active = own.getInt("Active");
+        int empty = current.isEmpty() ? active : -1;
+        for (int n = 0; n < MAX_CUSTOMS; n++) {
+            if (n == active) {
+                continue;
+            }
+            Map<String, ResourceLocation> custom = loadAttachments(own.getCompound(Integer.toString(n))).getOrDefault(gun, Map.of());
+            if (withoutOwned(custom).equals(want)) {
+                switchActive(uuid, gun, n);
+                return;
+            }
+            if (empty < 0 && custom.isEmpty()) {
+                empty = n;
+            }
+        }
+        if (empty >= 0) {
+            switchActive(uuid, gun, empty);
+        }
+        putAttachments(uuid, gun, want);
+    }
+
+    private static Map<String, ResourceLocation> withoutOwned(Map<String, ResourceLocation> chosen) {
+        Map<String, ResourceLocation> result = new LinkedHashMap<>(chosen);
+        result.keySet().removeIf(type -> type.startsWith(OWNED));
+        return result;
+    }
+
+    /** The choices that are still allowed and fit this gun (which drops the {@link #OWNED} entries too). */
+    public Map<String, ResourceLocation> usableAttachments(ItemStack gun, Map<String, ResourceLocation> chosen) {
+        Map<String, ResourceLocation> result = new LinkedHashMap<>(chosen);
+        result.entrySet().removeIf(e -> !allowedAttachments.contains(e.getValue())
+                || !TaczCompat.canAttach(gun, e.getKey(), e.getValue()));
+        return result;
     }
 
     // --- personal presets (player self-service, capped, private to their own owner) ---
@@ -727,6 +984,20 @@ public class LoadoutManager extends SavedData {
                 loadout.main(), loadout.sidearm(), loadout.throwable(), loadout.gadget(), loadout.gadget2(), loadout.melee(),
                 loadout.helmet(), loadout.chestplate(), loadout.leggings(), loadout.boots());
         existing.add(def);
+        Map<ResourceLocation, Map<String, ResourceLocation>> parts = new LinkedHashMap<>();
+        for (LoadoutSlot slot : LoadoutSlot.values()) {
+            ResourceLocation id = loadout.get(slot);
+            ItemStack gun = id == null ? null : ItemResolver.resolve(id, itemVariants);
+            if (gun != null && TaczCompat.isGun(gun)) {
+                Map<String, ResourceLocation> chosen = usableAttachments(gun, getAttachments(player.getUUID(), id));
+                if (!chosen.isEmpty()) {
+                    parts.put(id, chosen);
+                }
+            }
+        }
+        if (!parts.isEmpty()) {
+            presetAttachments.put(def.id(), parts);
+        }
         setDirty();
         sendTo(server, player);
         return true;
@@ -736,6 +1007,7 @@ public class LoadoutManager extends SavedData {
         List<ClassDefinition> existing = personalPresets.get(player.getUUID());
         boolean removed = existing != null && existing.removeIf(d -> d.id().equals(id));
         if (removed) {
+            presetAttachments.remove(id);
             setDirty();
             sendTo(server, player);
         }
@@ -790,6 +1062,9 @@ public class LoadoutManager extends SavedData {
                 source.main(), source.sidearm(), source.throwable(), source.gadget(), source.gadget2(), source.melee(),
                 source.helmet(), source.chestplate(), source.leggings(), source.boots());
         inbox.add(copy);
+        if (presetAttachments.containsKey(source.id())) {
+            presetAttachments.put(copy.id(), presetAttachments.get(source.id()));
+        }
         setDirty();
         sendTo(server, player);
         return ReceiveResult.OK;
@@ -814,6 +1089,7 @@ public class LoadoutManager extends SavedData {
         List<ClassDefinition> inbox = sharedPresets.get(player.getUUID());
         boolean removed = inbox != null && inbox.removeIf(d -> d.id().equals(id));
         if (removed) {
+            presetAttachments.remove(id);
             setDirty();
             sendTo(server, player);
         }
@@ -1022,6 +1298,365 @@ public class LoadoutManager extends SavedData {
         return true;
     }
 
+    // --- gun attachments (OP-curated allow list, per-player choices) ---
+
+    public Set<ResourceLocation> getAllowedAttachments() {
+        return allowedAttachments;
+    }
+
+    public void addAllowedAttachment(MinecraftServer server, ResourceLocation id) {
+        if (allowedAttachments.add(id)) {
+            setDirty();
+            broadcastAll(server);
+        }
+    }
+
+    public void removeAllowedAttachment(MinecraftServer server, ResourceLocation id) {
+        if (allowedAttachments.remove(id)) {
+            setDirty();
+            broadcastAll(server);
+        }
+    }
+
+    public void setAllowedAttachments(MinecraftServer server, Collection<ResourceLocation> ids) {
+        allowedAttachments.clear();
+        allowedAttachments.addAll(ids);
+        setDirty();
+        broadcastAll(server);
+    }
+
+    /** Never null. */
+    public Map<String, ResourceLocation> getAttachments(UUID player, ResourceLocation gun) {
+        return attachments.getOrDefault(player, Map.of()).getOrDefault(gun, Map.of());
+    }
+
+    /** A null attachment forgets the player's choice for that type. The caller validates. */
+    public void setAttachment(MinecraftServer server, ServerPlayer player, ResourceLocation gun, String type,
+            @Nullable ResourceLocation attachment) {
+        Map<String, ResourceLocation> chosen = new LinkedHashMap<>(getAttachments(player.getUUID(), gun));
+        if (attachment != null) {
+            chosen.put(type, attachment);
+        } else {
+            chosen.remove(type);
+        }
+        setAttachments(server, player, gun, chosen);
+    }
+
+    /** Puts the current choices for {@code gun} away and takes out those of custom {@code n} (0-based). */
+    public void switchCustom(MinecraftServer server, ServerPlayer player, ResourceLocation gun, int n) {
+        if (switchActive(player.getUUID(), gun, n)) {
+            setDirty();
+            sendTo(server, player);
+        }
+    }
+
+    private boolean switchActive(UUID uuid, ResourceLocation gun, int n) {
+        CompoundTag customs = attachmentCustoms.computeIfAbsent(uuid, p -> new CompoundTag());
+        CompoundTag own = customs.getCompound(gun.toString());
+        int active = own.getInt("Active");
+        if (n == active) {
+            return false;
+        }
+        own.put(Integer.toString(active), saveAttachments(Map.of(gun, getAttachments(uuid, gun))));
+        Map<String, ResourceLocation> next = loadAttachments(own.getCompound(Integer.toString(n))).getOrDefault(gun, Map.of());
+        own.remove(Integer.toString(n));
+        own.putInt("Active", n);
+        customs.put(gun.toString(), own);
+        Map<ResourceLocation, Map<String, ResourceLocation>> guns = attachments.computeIfAbsent(uuid, p -> new LinkedHashMap<>());
+        if (next.isEmpty()) {
+            guns.remove(gun);
+        } else {
+            guns.put(gun, next);
+        }
+        return true;
+    }
+
+    /** Replaces every choice for {@code gun}. */
+    public void setAttachments(MinecraftServer server, ServerPlayer player, ResourceLocation gun,
+            Map<String, ResourceLocation> chosen) {
+        putAttachments(player.getUUID(), gun, chosen);
+        setDirty();
+        sendTo(server, player);
+    }
+
+    private void putAttachments(UUID uuid, ResourceLocation gun, Map<String, ResourceLocation> chosen) {
+        Map<String, ResourceLocation> next = withOwned(uuid, gun, getAttachments(uuid, gun), chosen);
+        Map<ResourceLocation, Map<String, ResourceLocation>> guns = attachments.computeIfAbsent(uuid, p -> new LinkedHashMap<>());
+        if (next.isEmpty()) {
+            guns.remove(gun);
+        } else {
+            guns.put(gun, next);
+        }
+        if (guns.isEmpty()) {
+            attachments.remove(uuid);
+        }
+    }
+
+    /** 0 = free, no unlock needed. */
+    public int getAttachmentPrice(ResourceLocation id) {
+        return attachmentPrices.getOrDefault(id, 0);
+    }
+
+    public void setAttachmentPrice(MinecraftServer server, ResourceLocation id, int cost) {
+        setAttachmentPrices(server, List.of(id), cost);
+    }
+
+    /** One save and one sync for the whole batch; {@code cost 0} clears. */
+    public void setAttachmentPrices(MinecraftServer server, Collection<ResourceLocation> ids, int cost) {
+        boolean changed = false;
+        for (ResourceLocation id : ids) {
+            changed |= cost <= 0 ? attachmentPrices.remove(id) != null : !Integer.valueOf(cost).equals(attachmentPrices.put(id, cost));
+        }
+        if (changed) {
+            setDirty();
+            broadcastAll(server);
+        }
+    }
+
+    public boolean isUnlocked(UUID player, ResourceLocation gun, ResourceLocation id) {
+        return getAttachmentPrice(id) <= 0
+                || attachmentUnlocks.getOrDefault(player, Map.of()).getOrDefault(gun, Set.of()).contains(id);
+    }
+
+    /** Prefix of the entry that remembers the unlocked part a still locked choice of that type would replace. */
+    public static final String OWNED = "owned:";
+
+    /** What of {@code chosen} actually goes on the gun: a locked choice leaves the part it would replace there. Also for the client. */
+    public static Map<String, ResourceLocation> effective(Map<String, ResourceLocation> chosen, Predicate<ResourceLocation> unlocked) {
+        Map<String, ResourceLocation> result = new LinkedHashMap<>();
+        chosen.forEach((type, id) -> {
+            ResourceLocation part = unlocked.test(id) ? id : chosen.get(OWNED + type);
+            if (!type.startsWith(OWNED) && part != null && unlocked.test(part)) {
+                result.put(type, part);
+            }
+        });
+        return result;
+    }
+
+    /** The part of {@code chosen} the player may actually have on {@code gun}. */
+    public Map<String, ResourceLocation> unlockedOnly(UUID player, ResourceLocation gun, Map<String, ResourceLocation> chosen) {
+        return effective(chosen, id -> isUnlocked(player, gun, id));
+    }
+
+    /** {@code next} plus, for each locked choice in it, the unlocked part of that type from {@code before}. */
+    private Map<String, ResourceLocation> withOwned(UUID player, ResourceLocation gun, Map<String, ResourceLocation> before,
+            Map<String, ResourceLocation> next) {
+        ItemStack stack = ItemResolver.resolve(gun, itemVariants);
+        ResourceLocation real = stack == null ? gun : ItemResolver.idOf(stack);
+        Map<String, ResourceLocation> had = unlockedOnly(player, real, before);
+        Map<String, ResourceLocation> result = new LinkedHashMap<>(next);
+        result.keySet().removeIf(type -> type.startsWith(OWNED));
+        for (String type : List.copyOf(result.keySet())) {
+            if (!isUnlocked(player, real, result.get(type)) && had.containsKey(type)) {
+                result.put(OWNED + type, had.get(type));
+            }
+        }
+        return result;
+    }
+
+    public long attachmentCost(Collection<ResourceLocation> ids) {
+        return ids.stream().mapToLong(this::getAttachmentPrice).sum();
+    }
+
+    /** Pays for all of the (still locked) {@code ids} or none; false if the balance is short. */
+    public boolean unlockAttachments(MinecraftServer server, ServerPlayer player, ResourceLocation gun,
+            Collection<ResourceLocation> ids) {
+        UUID uuid = player.getUUID();
+        long cost = attachmentCost(ids);
+        if (cost > getPoints(uuid)) {
+            return false;
+        }
+        points.put(uuid, (int) (getPoints(uuid) - cost));
+        attachmentUnlocks.computeIfAbsent(uuid, u -> new LinkedHashMap<>())
+                .computeIfAbsent(gun, g -> new LinkedHashSet<>()).addAll(ids);
+        setDirty();
+        sendTo(server, player);
+        return true;
+    }
+
+    /** The code for this exact customisation, made now if nobody has shared it yet. */
+    public String shareAttachments(ResourceLocation gun, Map<String, ResourceLocation> chosen) {
+        AttachmentShare share = new AttachmentShare(gun, new LinkedHashMap<>(chosen));
+        for (Map.Entry<String, AttachmentShare> e : attachmentShares.entrySet()) {
+            if (e.getValue().equals(share)) {
+                return e.getKey();
+            }
+        }
+        java.security.SecureRandom random = new java.security.SecureRandom();
+        String code;
+        do {
+            StringBuilder b = new StringBuilder(6);
+            for (int i = 0; i < 6; i++) {
+                b.append(CODE_ALPHABET.charAt(random.nextInt(CODE_ALPHABET.length())));
+            }
+            code = b.toString();
+        } while (attachmentShares.containsKey(code));
+        // ponytail: oldest code dies past the cap; per-player quotas if one player's sharing crowds out others.
+        if (attachmentShares.size() >= MAX_ATTACHMENT_SHARES) {
+            attachmentShares.remove(attachmentShares.keySet().iterator().next());
+        }
+        attachmentShares.put(code, share);
+        setDirty();
+        return code;
+    }
+
+    @Nullable
+    public AttachmentShare getAttachmentShare(String code) {
+        return attachmentShares.get(code);
+    }
+
+    private static CompoundTag saveUnlocks(Map<ResourceLocation, Set<ResourceLocation>> guns) {
+        CompoundTag tag = new CompoundTag();
+        guns.forEach((gun, ids) -> {
+            ListTag list = new ListTag();
+            ids.forEach(id -> list.add(net.minecraft.nbt.StringTag.valueOf(id.toString())));
+            tag.put(gun.toString(), list);
+        });
+        return tag;
+    }
+
+    /** Also used by the client to read the synced copy. */
+    public static Map<ResourceLocation, Set<ResourceLocation>> loadUnlocks(CompoundTag tag) {
+        Map<ResourceLocation, Set<ResourceLocation>> guns = new LinkedHashMap<>();
+        for (String gun : tag.getAllKeys()) {
+            Set<ResourceLocation> ids = new LinkedHashSet<>();
+            for (Tag t : tag.getList(gun, Tag.TAG_STRING)) {
+                ids.add(new ResourceLocation(t.getAsString()));
+            }
+            guns.put(new ResourceLocation(gun), ids);
+        }
+        return guns;
+    }
+
+    private static CompoundTag saveAttachments(Map<ResourceLocation, Map<String, ResourceLocation>> guns) {
+        CompoundTag tag = new CompoundTag();
+        guns.forEach((gun, chosen) -> {
+            CompoundTag types = new CompoundTag();
+            chosen.forEach((type, id) -> types.putString(type, id.toString()));
+            tag.put(gun.toString(), types);
+        });
+        return tag;
+    }
+
+    /** Also used by the client to read the synced copy. */
+    public static Map<ResourceLocation, Map<String, ResourceLocation>> loadAttachments(CompoundTag tag) {
+        Map<ResourceLocation, Map<String, ResourceLocation>> guns = new LinkedHashMap<>();
+        for (String gun : tag.getAllKeys()) {
+            CompoundTag types = tag.getCompound(gun);
+            Map<String, ResourceLocation> chosen = new LinkedHashMap<>();
+            for (String type : types.getAllKeys()) {
+                chosen.put(type, new ResourceLocation(types.getString(type)));
+            }
+            guns.put(new ResourceLocation(gun), chosen);
+        }
+        return guns;
+    }
+
+    // --- usage statistics ---
+
+    /** A new life: whatever gets equipped next counts again. */
+    public void forgetCounted(UUID player) {
+        counted.remove(player);
+    }
+
+    /** +1 for {@code item} (and the gun's installed attachments) unless already counted for this player and slot this life. */
+    public void countUse(UUID player, LoadoutSlot slot, ResourceLocation item, ItemStack stack) {
+        if (!counted.computeIfAbsent(player, p -> new EnumMap<>(LoadoutSlot.class)).computeIfAbsent(slot, s -> new HashSet<>()).add(item)) {
+            return;
+        }
+        usage.computeIfAbsent(slot, s -> new LinkedHashMap<>()).merge(item, 1, Integer::sum);
+        TaczCompat.installedAttachments(stack).forEach(id -> attachmentUsage.merge(id, 1, Integer::sum));
+        setDirty();
+    }
+
+    public List<OpenUsagePacket.Row> usageRows() {
+        List<OpenUsagePacket.Row> rows = new ArrayList<>();
+        usage.forEach((slot, items) -> items.forEach((id, n) -> rows.add(new OpenUsagePacket.Row(slot.ordinal(), id, n))));
+        attachmentUsage.forEach((id, n) -> rows.add(new OpenUsagePacket.Row(OpenUsagePacket.ATTACHMENTS, id, n)));
+        return rows;
+    }
+
+    public void resetUsage() {
+        usage.clear();
+        attachmentUsage.clear();
+        setDirty();
+    }
+
+    // --- export/import of the admin settings (never per-player data or guard spawner positions) ---
+
+    private static final List<String> CONFIG_LISTS = List.of("Classes", "TeamKits", "Whitelists", "AmmoGrants",
+            "ItemVariants", "SpawnKit", "ItemPrices", "GuardSpawnerTemplates", "AttachmentPrices");
+    private static final List<String> CONFIG_ID_LISTS = List.of("ProtectedItems", "BannedItems", "HammerBlocks",
+            "AllowedAttachments");
+    private static final String VERSION_KEY = "MinecraftVersion";
+
+    public CompoundTag exportConfig() {
+        CompoundTag full = save(new CompoundTag());
+        CompoundTag out = new CompoundTag();
+        out.putString(VERSION_KEY, SharedConstants.getCurrentVersion().getName());
+        copyConfigKeys(full, out);
+        return out;
+    }
+
+    private static void copyConfigKeys(CompoundTag from, CompoundTag to) {
+        for (List<String> keys : List.of(CONFIG_LISTS, CONFIG_ID_LISTS, List.of("WhitelistEnabled", "SaleCount", "SalePercent"))) {
+            for (String key : keys) {
+                if (from.contains(key)) {
+                    to.put(key, from.get(key).copy());
+                }
+            }
+        }
+    }
+
+    /**
+     * A new manager equal to this one with the settings in {@code file} replaced; this one is not
+     * touched. Throws {@link IllegalArgumentException} (or whatever {@link #load} throws) on a bad file.
+     */
+    public LoadoutManager withConfig(CompoundTag file) {
+        String version = SharedConstants.getCurrentVersion().getName();
+        if (!version.equals(file.getString(VERSION_KEY))) {
+            throw new IllegalArgumentException("made for Minecraft '" + file.getString(VERSION_KEY) + "', this is " + version);
+        }
+        // load() reads a wrongly-typed list as empty, which would silently wipe that setting.
+        CONFIG_LISTS.forEach(k -> requireList(file, k, Tag.TAG_COMPOUND));
+        CONFIG_ID_LISTS.forEach(k -> requireList(file, k, Tag.TAG_STRING));
+        if (file.contains("WhitelistEnabled") && !file.contains("WhitelistEnabled", Tag.TAG_BYTE)) {
+            throw new IllegalArgumentException("WhitelistEnabled is not a boolean");
+        }
+        for (String key : List.of("SaleCount", "SalePercent")) {
+            if (file.contains(key) && !file.contains(key, Tag.TAG_INT)) {
+                throw new IllegalArgumentException(key + " is not a whole number");
+            }
+        }
+        CompoundTag merged = save(new CompoundTag());
+        copyConfigKeys(file, merged);
+        LoadoutManager result = load(merged);
+        result.guardSpawnerMissingSince.putAll(guardSpawnerMissingSince);
+        result.counted.putAll(counted);
+        return result;
+    }
+
+    private static void requireList(CompoundTag file, String key, int elementType) {
+        Tag tag = file.get(key);
+        if (tag != null && !(tag instanceof ListTag list && (list.isEmpty() || list.getElementType() == elementType))) {
+            throw new IllegalArgumentException(key + " has the wrong type");
+        }
+    }
+
+    /** Makes {@code replacement} (see {@link #withConfig}) the live manager and brings everyone up to date. */
+    public void replaceWith(MinecraftServer server, LoadoutManager replacement) {
+        replacement.setDirty();
+        server.overworld().getDataStorage().set(DATA_NAME, replacement);
+        replacement.broadcastAll(server);
+        Set<String> teams = new LinkedHashSet<>(teamKits.keySet());
+        teams.addAll(replacement.teamKits.keySet());
+        for (String team : teams) {
+            if (!getTeamKit(team).equals(replacement.getTeamKit(team))) {
+                TeamKits.resync(server, team);
+            }
+        }
+    }
+
     // --- sync ---
 
     private void broadcastAll(MinecraftServer server) {
@@ -1082,7 +1717,13 @@ public class LoadoutManager extends SavedData {
                 ammoGrantEntries, variantEntries, new ArrayList<>(protectedItems), spawnKitEntries,
                 new ArrayList<>(hammerBlocks), new ArrayList<>(getLockedSlots(player.getUUID())), whitelistEnabled,
                 priceEntries, getPoints(player.getUUID()), new ArrayList<>(purchased), new ArrayList<>(bannedItems),
-                personalPresetEntries, sharedPresetEntries));
+                personalPresetEntries, sharedPresetEntries, new ArrayList<>(allowedAttachments),
+                saveAttachments(attachments.getOrDefault(player.getUUID(), Map.of())),
+                attachmentPrices.entrySet().stream()
+                        .map(e -> new LoadoutSyncPacket.PriceEntry(e.getKey(), e.getValue())).toList(),
+                saveUnlocks(attachmentUnlocks.getOrDefault(player.getUUID(), Map.of())),
+                attachmentCustoms.getOrDefault(player.getUUID(), new CompoundTag()).copy(),
+                saleCount, salePercent, getSaleItems()));
     }
 
     // --- persistence ---
@@ -1266,6 +1907,51 @@ public class LoadoutManager extends SavedData {
         for (int i = 0; i < templateList.size(); i++) {
             GuardSpawnerTemplate t = GuardSpawnerTemplate.load(templateList.getCompound(i));
             manager.guardSpawnerTemplates.put(t.id(), t);
+        }
+        for (Tag t : tag.getList("AllowedAttachments", Tag.TAG_STRING)) {
+            manager.allowedAttachments.add(new ResourceLocation(t.getAsString()));
+        }
+        ListTag attachmentList = tag.getList("PlayerAttachments", Tag.TAG_COMPOUND);
+        for (int i = 0; i < attachmentList.size(); i++) {
+            CompoundTag p = attachmentList.getCompound(i);
+            manager.attachments.put(p.getUUID("Player"), loadAttachments(p.getCompound("Guns")));
+        }
+        for (Tag t : tag.getList("AttachmentPrices", Tag.TAG_COMPOUND)) {
+            CompoundTag p = (CompoundTag) t;
+            manager.attachmentPrices.put(new ResourceLocation(p.getString("Item")), p.getInt("Cost"));
+        }
+        for (Tag t : tag.getList("AttachmentUnlocks", Tag.TAG_COMPOUND)) {
+            CompoundTag p = (CompoundTag) t;
+            manager.attachmentUnlocks.put(p.getUUID("Player"), loadUnlocks(p.getCompound("Guns")));
+        }
+        for (Tag t : tag.getList("AttachmentCustoms", Tag.TAG_COMPOUND)) {
+            CompoundTag p = (CompoundTag) t;
+            manager.attachmentCustoms.put(p.getUUID("Player"), p.getCompound("Guns").copy());
+        }
+        for (Tag t : tag.getList("AttachmentShares", Tag.TAG_COMPOUND)) {
+            CompoundTag p = (CompoundTag) t;
+            loadAttachments(p.getCompound("Guns")).forEach((gun, chosen) ->
+                    manager.attachmentShares.put(p.getString("Code"), new AttachmentShare(gun, chosen)));
+        }
+        manager.saleCount = Math.max(0, tag.getInt("SaleCount"));
+        if (tag.contains("SalePercent")) {
+            manager.salePercent = Math.max(1, Math.min(99, tag.getInt("SalePercent")));
+        }
+        for (Tag t : tag.getList("PresetAttachments", Tag.TAG_COMPOUND)) {
+            CompoundTag p = (CompoundTag) t;
+            manager.presetAttachments.put(p.getUUID("Id"), loadAttachments(p.getCompound("Guns")));
+        }
+        for (Tag t : tag.getList("Usage", Tag.TAG_COMPOUND)) {
+            CompoundTag p = (CompoundTag) t;
+            LoadoutSlot slot = LoadoutSlot.byKey(p.getString("Slot"));
+            if (slot != null) {
+                manager.usage.computeIfAbsent(slot, s -> new LinkedHashMap<>())
+                        .put(new ResourceLocation(p.getString("Item")), p.getInt("Count"));
+            }
+        }
+        for (Tag t : tag.getList("AttachmentUsage", Tag.TAG_COMPOUND)) {
+            CompoundTag p = (CompoundTag) t;
+            manager.attachmentUsage.put(new ResourceLocation(p.getString("Item")), p.getInt("Count"));
         }
         return manager;
     }
@@ -1498,6 +2184,88 @@ public class LoadoutManager extends SavedData {
             templateList.add(t.save());
         }
         tag.put("GuardSpawnerTemplates", templateList);
+
+        ListTag allowedList = new ListTag();
+        for (ResourceLocation loc : allowedAttachments) {
+            allowedList.add(net.minecraft.nbt.StringTag.valueOf(loc.toString()));
+        }
+        tag.put("AllowedAttachments", allowedList);
+
+        ListTag attachmentList = new ListTag();
+        attachments.forEach((player, guns) -> {
+            CompoundTag p = new CompoundTag();
+            p.putUUID("Player", player);
+            p.put("Guns", saveAttachments(guns));
+            attachmentList.add(p);
+        });
+        tag.put("PlayerAttachments", attachmentList);
+
+        ListTag attachmentPriceList = new ListTag();
+        attachmentPrices.forEach((id, cost) -> {
+            CompoundTag p = new CompoundTag();
+            p.putString("Item", id.toString());
+            p.putInt("Cost", cost);
+            attachmentPriceList.add(p);
+        });
+        tag.put("AttachmentPrices", attachmentPriceList);
+
+        ListTag unlockList = new ListTag();
+        attachmentUnlocks.forEach((player, guns) -> {
+            CompoundTag p = new CompoundTag();
+            p.putUUID("Player", player);
+            p.put("Guns", saveUnlocks(guns));
+            unlockList.add(p);
+        });
+        tag.put("AttachmentUnlocks", unlockList);
+
+        ListTag customList = new ListTag();
+        attachmentCustoms.forEach((player, guns) -> {
+            CompoundTag p = new CompoundTag();
+            p.putUUID("Player", player);
+            p.put("Guns", guns.copy());
+            customList.add(p);
+        });
+        tag.put("AttachmentCustoms", customList);
+
+        ListTag shareList = new ListTag();
+        attachmentShares.forEach((code, share) -> {
+            CompoundTag p = new CompoundTag();
+            p.putString("Code", code);
+            p.put("Guns", saveAttachments(Map.of(share.gun(), share.chosen())));
+            shareList.add(p);
+        });
+        tag.put("AttachmentShares", shareList);
+
+        tag.putInt("SaleCount", saleCount);
+        tag.putInt("SalePercent", salePercent);
+
+        ListTag presetPartList = new ListTag();
+        presetAttachments.forEach((id, guns) -> {
+            CompoundTag p = new CompoundTag();
+            p.putUUID("Id", id);
+            p.put("Guns", saveAttachments(guns));
+            presetPartList.add(p);
+        });
+        tag.put("PresetAttachments", presetPartList);
+
+        ListTag usageList = new ListTag();
+        usage.forEach((slot, items) -> items.forEach((id, count) -> {
+            CompoundTag p = new CompoundTag();
+            p.putString("Slot", slot.key());
+            p.putString("Item", id.toString());
+            p.putInt("Count", count);
+            usageList.add(p);
+        }));
+        tag.put("Usage", usageList);
+
+        ListTag attachmentUsageList = new ListTag();
+        attachmentUsage.forEach((id, count) -> {
+            CompoundTag p = new CompoundTag();
+            p.putString("Item", id.toString());
+            p.putInt("Count", count);
+            attachmentUsageList.add(p);
+        });
+        tag.put("AttachmentUsage", attachmentUsageList);
 
         return tag;
     }

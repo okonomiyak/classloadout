@@ -8,6 +8,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
 import net.minecraftforge.client.event.ScreenEvent;
+import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.player.PlayerInteractEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
@@ -52,6 +53,11 @@ public final class ClientEvents {
 //            Minecraft.getInstance().setScreen(new LoadoutScreen(null, false));
 //        }
 //    }
+
+    @SubscribeEvent
+    public static void onClientTick(TickEvent.ClientTickEvent event) {
+        LoadoutScreen.equipOnceClosed(Minecraft.getInstance());
+    }
 
     /** Adds a "Loadout" button to the vanilla death screen, in the corner to avoid the Respawn/Title stack. */
     @SubscribeEvent

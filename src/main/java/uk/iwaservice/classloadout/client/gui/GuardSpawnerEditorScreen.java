@@ -104,6 +104,12 @@ public class GuardSpawnerEditorScreen extends Screen {
             allItems = ItemCatalog.all();
         }
 
+        // The way the OP is looking behind this screen.
+        Component facing = Component.translatable("classloadout.gui.guardspawner_facing");
+        int facingW = this.font.width(facing) + 12;
+        addRenderableWidget(new FlatButton(facing, b -> command("class guardspawner " + posArgs() + " facing"),
+                panelLeft + panelWidth - PAD - facingW, panelTop + 3, facingW, 18));
+
         int fieldsY = panelTop + HEADER_H + 6;
         int fieldWidth = (panelWidth - 2 * PAD - 4) / 2;
 
@@ -125,7 +131,9 @@ public class GuardSpawnerEditorScreen extends Screen {
         addRenderableWidget(delayBox);
 
         int saveY = fieldsY + FIELD_H + 4;
-        addRenderableWidget(new FlatButton(Component.translatable("classloadout.gui.guardspawner_save"), b -> saveConfig(), panelLeft + PAD, saveY, panelWidth - 2 * PAD, 20));
+        int half = (panelWidth - 2 * PAD - 4) / 2;
+        addRenderableWidget(new FlatButton(Component.translatable("classloadout.gui.guardspawner_save"), b -> saveConfig(), panelLeft + PAD, saveY, half, 20));
+        addRenderableWidget(new FlatButton(Component.translatable("classloadout.gui.guardspawner_test"), b -> testSpawn(), panelLeft + PAD + half + 4, saveY, half, 20));
 
         int templatesY = saveY + 20 + 4;
         addRenderableWidget(new FlatButton(Component.translatable("classloadout.gui.guardspawner_templates_button"), b -> minecraft.setScreen(new GuardSpawnerTemplateScreen(this, templates)), panelLeft + PAD, templatesY, panelWidth - 2 * PAD, 20));
@@ -179,6 +187,14 @@ public class GuardSpawnerEditorScreen extends Screen {
         entityType = parsed.entityType();
         delaySeconds = parsed.delaySeconds();
         command("class guardspawner " + posArgs() + " config " + entityType + " " + delaySeconds);
+    }
+
+    /** Saves what is typed and spawns it right away. */
+    private void testSpawn() {
+        if (parseFields() != null) {
+            saveConfig();
+            command("class guardspawner " + posArgs() + " test");
+        }
     }
 
     /** Applies a saved template to this spawner: overwrites the entity type/delay fields and replaces this spawner's item list wholesale (remove every current item, then add every template item) via {@code /class guardspawner <pos> template}, a single command the server resolves against its own copy of the template. */

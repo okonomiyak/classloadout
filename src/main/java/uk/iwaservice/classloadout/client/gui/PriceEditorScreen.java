@@ -52,6 +52,7 @@ public class PriceEditorScreen extends Screen {
     private List<ResourceLocation> allItems = List.of();
     private List<ResourceLocation> shown = List.of();
     private EditBox search;
+    private boolean addedOnly;
 
     private int panelWidth;
     private int panelLeft;
@@ -117,17 +118,27 @@ public class PriceEditorScreen extends Screen {
         int searchY = catY + CAT_H + 6;
         String previousQuery = search != null ? search.getValue() : "";
         search = new EditBox(this.font, panelLeft + PAD, searchY,
-                panelWidth - 2 * PAD, SEARCH_H, Component.translatable("classloadout.gui.item_search"));
+                panelWidth - 2 * PAD - 48, SEARCH_H, Component.translatable("classloadout.gui.item_search"));
         search.setHint(Component.translatable("classloadout.gui.item_search"));
         search.setValue(previousQuery);
         search.setResponder(s -> updateShown());
         addRenderableWidget(search);
+        // Combines with the category tabs above: only items that already have a price.
+        addRenderableWidget(FlatButton.tab(Component.translatable("classloadout.gui.category_added"), b -> {
+            addedOnly = !addedOnly;
+            scrollOffset = 0;
+            updateShown();
+        }, panelLeft + panelWidth - PAD - 44, searchY, 44, SEARCH_H, () -> addedOnly));
 
         gridLeft = panelLeft + PAD;
         gridTop = searchY + SEARCH_H + 6;
         gridHeight = panelTop + panelHeight - PAD - 24 - gridTop;
 
-        addRenderableWidget(new FlatButton(Component.translatable("classloadout.gui.close"), b -> onClose(), panelLeft + PAD, panelTop + panelHeight - PAD - 20, panelWidth - 2 * PAD, 20));
+        int half = (panelWidth - 2 * PAD - 4) / 2;
+        addRenderableWidget(new FlatButton(Component.translatable("classloadout.gui.shop_sale"), b -> minecraft.setScreen(new SaleScreen(this)),
+                panelLeft + PAD, panelTop + panelHeight - PAD - 20, half, 20));
+        addRenderableWidget(new FlatButton(Component.translatable("classloadout.gui.close"), b -> onClose(),
+                panelLeft + PAD + half + 4, panelTop + panelHeight - PAD - 20, half, 20));
 
         updateShown();
     }
@@ -147,7 +158,8 @@ public class PriceEditorScreen extends Screen {
     }
 
     private void updateShown() {
-        shown = ItemCatalog.search(ItemCatalog.byCategory(allItems, selectedCategory, ItemCatalog::allowedInAnySlot), search.getValue());
+        List<ResourceLocation> pool = addedOnly ? allItems.stream().filter(LoadoutClientData.getPrices()::containsKey).toList() : allItems;
+        shown = ItemCatalog.search(ItemCatalog.byCategory(pool, selectedCategory, ItemCatalog::allowedInAnySlot), search.getValue());
         int rows = (shown.size() + COLS - 1) / COLS;
         int contentHeight = rows * CELL;
         maxScroll = Math.max(0, contentHeight - gridHeight);

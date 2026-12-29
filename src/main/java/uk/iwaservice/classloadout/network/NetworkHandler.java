@@ -9,13 +9,12 @@ import net.minecraftforge.network.simple.SimpleChannel;
 import uk.iwaservice.classloadout.ClassLoadoutMod;
 
 /**
- * Server-to-client only channel. Clients never send loadout packets; every
- * mutation (save/delete/select/clear) goes through {@code /class} commands,
- * which are validated server-side.
+ * Everything goes server to client, except {@link PlayerActionPacket}: what a player does in the
+ * mod's screens. OP screens send {@code /class} commands. Both are validated server-side.
  */
 public final class NetworkHandler {
 
-    private static final String PROTOCOL_VERSION = "2";
+    private static final String PROTOCOL_VERSION = "5";
 
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation(ClassLoadoutMod.MODID, "main"),
@@ -79,6 +78,26 @@ public final class NetworkHandler {
                 .decoder(AmmoBoxWaypointPacket::decode)
                 .consumerMainThread(AmmoBoxWaypointPacket::handle)
                 .add();
+        CHANNEL.messageBuilder(OpenTransferScreenPacket.class, 11, NetworkDirection.PLAY_TO_CLIENT)
+                .encoder(OpenTransferScreenPacket::encode)
+                .decoder(OpenTransferScreenPacket::decode)
+                .consumerMainThread(OpenTransferScreenPacket::handle)
+                .add();
+        CHANNEL.messageBuilder(OpenAttachmentsEditorPacket.class, 12, NetworkDirection.PLAY_TO_CLIENT)
+                .encoder(OpenAttachmentsEditorPacket::encode)
+                .decoder(OpenAttachmentsEditorPacket::decode)
+                .consumerMainThread(OpenAttachmentsEditorPacket::handle)
+                .add();
+        CHANNEL.messageBuilder(PlayerActionPacket.class, 13, NetworkDirection.PLAY_TO_SERVER)
+                .encoder(PlayerActionPacket::encode)
+                .decoder(PlayerActionPacket::decode)
+                .consumerMainThread(PlayerActionPacket::handle)
+                .add();
+        CHANNEL.messageBuilder(OpenUsagePacket.class, 14, NetworkDirection.PLAY_TO_CLIENT)
+                .encoder(OpenUsagePacket::encode)
+                .decoder(OpenUsagePacket::decode)
+                .consumerMainThread(OpenUsagePacket::handle)
+                .add();
     }
 
     public static void sendLoadoutSync(ServerPlayer player, LoadoutSyncPacket packet) {
@@ -127,6 +146,23 @@ public final class NetworkHandler {
 
     public static void sendAmmoBoxWaypoint(ServerPlayer player, AmmoBoxWaypointPacket packet) {
         CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), packet);
+    }
+
+    public static void sendTransferScreen(ServerPlayer player, java.util.List<String> files, boolean open) {
+        CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new OpenTransferScreenPacket(files, open));
+    }
+
+    public static void sendOpenAttachmentsEditor(ServerPlayer player) {
+        CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new OpenAttachmentsEditorPacket());
+    }
+
+    public static void sendOpenUsage(ServerPlayer player, java.util.List<OpenUsagePacket.Row> rows) {
+        CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new OpenUsagePacket(rows));
+    }
+
+    /** Client only. */
+    public static void sendPlayerAction(String action) {
+        CHANNEL.sendToServer(new PlayerActionPacket(action));
     }
 
     private NetworkHandler() {}

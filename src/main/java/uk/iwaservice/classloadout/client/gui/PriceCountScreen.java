@@ -8,6 +8,8 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 import uk.iwaservice.classloadout.client.LoadoutClientData;
 
+import javax.annotation.Nullable;
+
 /**
  * OP-only popup, opened by right-clicking a cell in {@link PriceEditorScreen},
  * that sets the exact point cost for that item. Mutates through the same
@@ -21,10 +23,17 @@ public class PriceCountScreen extends Screen {
 
 
     private final Screen parent;
-    private final ResourceLocation item;
+    /** What is being priced. */
+    private final Component name;
+    /** The command up to, not including, the cost. */
+    private final String command;
 
     private String costValue;
     private EditBox costBox;
+    /** Bulk pricing: the same button has to be pressed twice. */
+    private boolean confirm;
+    @Nullable
+    private String pressed;
 
     private int panelWidth;
     private int panelLeft;
@@ -32,11 +41,25 @@ public class PriceCountScreen extends Screen {
     private int panelHeight;
 
     public PriceCountScreen(Screen parent, ResourceLocation item) {
+        this(parent, item, LoadoutClientData.displayStack(item), LoadoutClientData.getPrices().getOrDefault(item, 0),
+                "class price " + item + " ");
+    }
+
+    PriceCountScreen(Screen parent, ResourceLocation item, @Nullable ItemStack icon, int current, String command) {
+        this(parent, icon != null ? icon.getHoverName() : Component.literal(item.toString()), current, command);
+    }
+
+    PriceCountScreen(Screen parent, Component name, int current, String command) {
         super(Component.translatable("classloadout.gui.price_title"));
         this.parent = parent;
-        this.item = item;
-        Integer existing = LoadoutClientData.getPrices().get(item);
-        this.costValue = existing != null ? Integer.toString(existing) : "1";
+        this.name = name;
+        this.command = command;
+        this.costValue = current > 0 ? Integer.toString(current) : "1";
+    }
+
+    PriceCountScreen confirmFirst() {
+        this.confirm = true;
+        return this;
     }
 
     @Override
@@ -70,19 +93,22 @@ public class PriceCountScreen extends Screen {
         if (cost <= 0) {
             return;
         }
-        command("class price " + item + " " + cost);
-        minecraft.setScreen(parent);
+        send(command + cost);
     }
 
     private void clear() {
-        command("class price " + item + " 0");
-        minecraft.setScreen(parent);
+        send(command + 0);
     }
 
-    private void command(String cmd) {
+    private void send(String cmd) {
+        if (confirm && !cmd.equals(pressed)) {
+            pressed = cmd;
+            return;
+        }
         if (minecraft != null && minecraft.player != null) {
             minecraft.player.connection.sendCommand(cmd);
         }
+        minecraft.setScreen(parent);
     }
 
     @Override
@@ -95,8 +121,7 @@ public class PriceCountScreen extends Screen {
         graphics.fill(l, t + HEADER_H, r, t + HEADER_H + 1, FlatButton.COLOR_CARD_LINE);
         graphics.drawString(this.font, this.title, l + PAD, t + 8, FlatButton.COLOR_TEXT_DIM);
 
-        ItemStack stack = LoadoutClientData.displayStack(item);
-        graphics.drawString(this.font, stack != null ? stack.getHoverName() : Component.literal(item.toString()),
+        graphics.drawString(this.font, pressed == null ? name : Component.translatable("classloadout.gui.price_confirm").withStyle(net.minecraft.ChatFormatting.RED),
                 l + PAD, t + HEADER_H + 2, FlatButton.COLOR_TEXT_DIM);
 
         super.render(graphics, mouseX, mouseY, partialTick);

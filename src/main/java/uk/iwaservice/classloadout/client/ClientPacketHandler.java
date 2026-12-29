@@ -25,7 +25,9 @@ public final class ClientPacketHandler {
         LoadoutClientData.applySync(msg.classes(), msg.personal(), msg.whitelists(), msg.ammoGrants(), msg.variants(),
                 msg.protectedItems(), msg.spawnKit(), msg.hammerBlocks(), msg.lockedSlots(), msg.whitelistEnabled(),
                 msg.prices(), msg.points(), msg.purchasedItems(), msg.bannedItems(), msg.personalPresets(),
-                msg.sharedPresets());
+                msg.sharedPresets(), msg.allowedAttachments(), msg.attachments(),
+                msg.attachmentPrices(), msg.unlocks(), msg.customs(),
+                msg.saleCount(), msg.salePercent(), msg.saleItems());
     }
 
     /** Server already checked permission level before sending this; re-check defensively anyway. */
@@ -90,6 +92,32 @@ public final class ClientPacketHandler {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player != null && mc.player.hasPermissions(2)) {
             mc.setScreen(new PriceEditorScreen());
+        }
+    }
+
+    /** Server already checked permission level before sending this; re-check defensively anyway. */
+    public static void handleOpenAttachmentsEditor() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player != null && mc.player.hasPermissions(2)) {
+            mc.setScreen(new uk.iwaservice.classloadout.client.gui.AttachmentsEditorScreen(null));
+        }
+    }
+
+    public static void handleOpenUsage(List<uk.iwaservice.classloadout.network.OpenUsagePacket.Row> rows) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player != null && mc.player.hasPermissions(2)) {
+            mc.setScreen(new uk.iwaservice.classloadout.client.gui.UsageScreen(rows,
+                    mc.screen instanceof ClassEditorScreen ? mc.screen : null));
+        }
+    }
+
+    public static void handleTransferScreen(uk.iwaservice.classloadout.network.OpenTransferScreenPacket msg) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.screen instanceof uk.iwaservice.classloadout.client.gui.TransferScreen screen) {
+            screen.setFiles(msg.files());
+        } else if (msg.open() && mc.player != null && mc.player.hasPermissions(2)) {
+            mc.setScreen(new uk.iwaservice.classloadout.client.gui.TransferScreen(msg.files(),
+                    mc.screen instanceof ClassEditorScreen ? mc.screen : null));
         }
     }
 

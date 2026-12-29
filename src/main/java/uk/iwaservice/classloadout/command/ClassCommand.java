@@ -8,6 +8,8 @@ import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.brigadier.suggestion.SuggestionProvider;
 import com.mojang.brigadier.suggestion.Suggestions;
 import com.mojang.brigadier.suggestion.SuggestionsBuilder;
+import net.minecraft.ChatFormatting;
+import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.SharedSuggestionProvider;
@@ -24,9 +26,14 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.registries.ForgeRegistries;
 import uk.iwaservice.classloadout.ItemResolver;
+import uk.iwaservice.classloadout.ModRegistry;
 import uk.iwaservice.classloadout.ServerEvents;
+import uk.iwaservice.classloadout.compat.TaczCompat;
 import uk.iwaservice.classloadout.resupply.AmmoPackEntity;
 import uk.iwaservice.classloadout.loadout.ClassDefinition;
+import uk.iwaservice.classloadout.loadout.ConfigFiles;
+import net.minecraft.world.level.block.state.BlockState;
+import uk.iwaservice.classloadout.GuardSpawnerBlock;
 import uk.iwaservice.classloadout.loadout.GuardSpawnerTemplate;
 import uk.iwaservice.classloadout.loadout.LoadoutManager;
 import uk.iwaservice.classloadout.loadout.LoadoutSlot;
@@ -36,9 +43,15 @@ import uk.iwaservice.classloadout.loadout.TeamKits;
 import uk.iwaservice.classloadout.network.NetworkHandler;
 
 import javax.annotation.Nullable;
+import java.io.IOException;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Stream;
@@ -57,7 +70,8 @@ import java.util.stream.Stream;
  * preset's six items into the player's own loadout as a starting point.
  * {@code assign} is checked against that slot's whitelist server-side -
  * the item picker only ever offers whitelisted items, but this is the
- * actual enforcement boundary (a hand-typed command can't bypass it).
+ * actual enforcement boundary. Everything a normal player may do lives in
+ * {@link #PLAYER_ACTIONS} and can't be typed; {@code /class} itself is OP-only.
  */
 public final class ClassCommand {
 
@@ -87,15 +101,6 @@ public final class ClassCommand {
         LoadoutSlot slot = slotArg(ctx);
         return SharedSuggestionProvider.suggestResource(slot == null ? Stream.<ResourceLocation>empty() : mgr(ctx).getWhitelist(slot).stream(), b);
     };
-    /** Exactly what the player may pick: the slot's whitelist plus whitelisted variants (everything when enforcement is off). */
-    private static final SuggestionProvider<CommandSourceStack> ASSIGN_ITEMS = (ctx, b) -> {
-        LoadoutSlot slot = slotArg(ctx);
-        if (slot == null) return b.buildFuture();
-        LoadoutManager m = mgr(ctx);
-        return SharedSuggestionProvider.suggestResource((m.isWhitelistEnabled()
-                ? Stream.concat(m.getWhitelist(slot).stream(), m.getItemVariants().keySet().stream().filter(v -> m.isWhitelisted(slot, v)))
-                : allItems(ctx)).distinct(), b);
-    };
     private static final SuggestionProvider<CommandSourceStack> PROTECTED_ITEMS = (ctx, b) ->
             SharedSuggestionProvider.suggestResource(mgr(ctx).getProtectedItems(), b);
     private static final SuggestionProvider<CommandSourceStack> BANNED_ITEMS = (ctx, b) ->
@@ -117,10 +122,17 @@ public final class ClassCommand {
         mgr(ctx).listGuardSpawnerTemplates().forEach(t -> b.suggest(t.id().toString(), Component.literal(t.name())));
         return b.buildFuture();
     };
-    private static final SuggestionProvider<CommandSourceStack> MY_PRESET_IDS = (ctx, b) ->
-            suggestDefs(mgr(ctx).getPersonalPresets(ctx.getSource().getPlayerOrException().getUUID()), b);
-    private static final SuggestionProvider<CommandSourceStack> SHARED_PRESET_IDS = (ctx, b) ->
-            suggestDefs(mgr(ctx).getSharedPresets(ctx.getSource().getPlayerOrException().getUUID()), b);
+
+    private static final SuggestionProvider<CommandSourceStack> CONFIG_FILES = (ctx, b) ->
+            SharedSuggestionProvider.suggest(ConfigFiles.list(), b);
+
+    private static final SuggestionProvider<CommandSourceStack> ALL_ATTACHMENTS = (ctx, b) ->
+            SharedSuggestionProvider.suggestResource(TaczCompat.allAttachmentIds(), b);
+    private static final SuggestionProvider<CommandSourceStack> ALLOWED_ATTACHMENTS = (ctx, b) ->
+            SharedSuggestionProvider.suggestResource(mgr(ctx).getAllowedAttachments(), b);
+
+    private static final SuggestionProvider<CommandSourceStack> ATTACHMENT_TYPES = (ctx, b) ->
+            SharedSuggestionProvider.suggest(Stream.concat(Stream.of("all"), TaczCompat.ATTACHMENT_TYPES.stream()), b);
 
     private static LoadoutManager mgr(CommandContext<CommandSourceStack> ctx) {
         return LoadoutManager.get(ctx.getSource().getServer());
@@ -140,8 +152,137 @@ public final class ClassCommand {
         return b.buildFuture();
     }
 
+    /**
+     * What any player may do, from the mod's own screens only: never registered as commands, so none of it can be typed.
+     * Arrives through {@link uk.iwaservice.classloadout.network.PlayerActionPacket}.
+     */
+    private static final CommandDispatcher<CommandSourceStack> PLAYER_ACTIONS = new CommandDispatcher<>();
+
+    static {
+        PLAYER_ACTIONS.register(Commands.literal("class")
+                .then(Commands.literal("buy")
+                        .then(Commands.argument("item", ResourceLocationArgument.id())
+                                .executes(ctx -> buy(ctx))))
+                .then(Commands.literal("trial")
+                        .then(Commands.argument("item", ResourceLocationArgument.id())
+                                .executes(ctx -> trial(ctx, false))
+                                .then(Commands.argument("type", StringArgumentType.word())
+                                .then(Commands.argument("attachment", ResourceLocationArgument.id())
+                                        .executes(ctx -> trial(ctx, true))))))
+                .then(Commands.literal("random")
+                        .executes(ctx -> random(ctx, false, false))
+                        .then(Commands.literal("ammobox").executes(ctx -> random(ctx, true, false)))
+                        .then(Commands.literal("undo")
+                                .executes(ctx -> random(ctx, false, true))
+                                .then(Commands.literal("ammobox").executes(ctx -> random(ctx, true, true)))))
+                .then(Commands.literal("assign")
+                        .then(Commands.argument("slot", StringArgumentType.word())
+                        .then(Commands.argument("item", ResourceLocationArgument.id())
+                                .executes(ctx -> assign(ctx, false))
+                                .then(Commands.literal("ammobox").executes(ctx -> assign(ctx, true))))))
+                .then(Commands.literal("attach")
+                        .then(Commands.literal("unlock")
+                                .then(Commands.argument("slot", StringArgumentType.word())
+                                        .executes(ctx -> attachUnlock(ctx, false))
+                                        .then(Commands.literal("ammobox").executes(ctx -> attachUnlock(ctx, true)))))
+                        .then(Commands.literal("custom")
+                                .then(Commands.argument("slot", StringArgumentType.word())
+                                .then(Commands.argument("number", IntegerArgumentType.integer(1, LoadoutManager.MAX_CUSTOMS))
+                                        .executes(ctx -> attachCustom(ctx, false))
+                                        .then(Commands.literal("ammobox").executes(ctx -> attachCustom(ctx, true))))))
+                        .then(Commands.literal("share")
+                                .then(Commands.argument("slot", StringArgumentType.word())
+                                        .executes(ctx -> attachShare(ctx))))
+                        .then(Commands.literal("receive")
+                                .then(Commands.argument("code", StringArgumentType.word())
+                                        .executes(ctx -> attachReceive(ctx, false))
+                                        .then(Commands.literal("ammobox").executes(ctx -> attachReceive(ctx, true)))))
+                        .then(Commands.argument("slot", StringArgumentType.word())
+                        .then(Commands.argument("type", StringArgumentType.word())
+                        .then(Commands.argument("attachment", ResourceLocationArgument.id())
+                                .executes(ctx -> attach(ctx, false))
+                                .then(Commands.literal("ammobox").executes(ctx -> attach(ctx, true)))))))
+                .then(Commands.literal("select")
+                        .then(Commands.argument("id", UuidArgument.uuid())
+                                .executes(ctx -> select(ctx, false))
+                                .then(Commands.literal("ammobox").executes(ctx -> select(ctx, true)))))
+                .then(Commands.literal("equip")
+                        .executes(ctx -> equip(ctx, false))
+                        .then(Commands.literal("ammobox").executes(ctx -> equip(ctx, true))))
+                .then(Commands.literal("resupply")
+                        .then(Commands.literal("ammobox").executes(ctx -> resupply(ctx))))
+                .then(Commands.literal("clear")
+                        .executes(ctx -> clear(ctx, false))
+                        .then(Commands.literal("ammobox").executes(ctx -> clear(ctx, true))))
+                .then(Commands.literal("mypreset")
+                        .then(Commands.literal("save")
+                                .then(Commands.argument("name", StringArgumentType.greedyString())
+                                        .executes(ctx -> myPresetSave(ctx))))
+                        .then(Commands.literal("select")
+                                .then(Commands.argument("id", UuidArgument.uuid())
+                                        .executes(ctx -> myPresetSelect(ctx, false))
+                                        .then(Commands.literal("ammobox").executes(ctx -> myPresetSelect(ctx, true)))))
+                        .then(Commands.literal("delete")
+                                .then(Commands.argument("id", UuidArgument.uuid())
+                                        .executes(ctx -> myPresetDelete(ctx))))
+                        .then(Commands.literal("receive")
+                                .then(Commands.argument("id", UuidArgument.uuid())
+                                        .executes(ctx -> myPresetReceive(ctx))))
+                        .then(Commands.literal("shared")
+                                .then(Commands.argument("id", UuidArgument.uuid())
+                                        .then(Commands.literal("select")
+                                                .executes(ctx -> myPresetSelectShared(ctx, false))
+                                                .then(Commands.literal("ammobox").executes(ctx -> myPresetSelectShared(ctx, true))))
+                                        .then(Commands.literal("clear").executes(ctx -> myPresetClearShared(ctx)))))));
+    }
+
+    public static void runPlayerAction(ServerPlayer player, String action) {
+        try {
+            PLAYER_ACTIONS.execute(action, player.createCommandSourceStack());
+        } catch (CommandSyntaxException e) {
+            player.sendSystemMessage(Component.literal(e.getMessage()).withStyle(ChatFormatting.RED));
+        }
+    }
+
+    /** Players whose loadout changed since it was last put on. */
+    private static final Set<UUID> CHANGED = new HashSet<>();
+
+    /**
+     * Sent once when the player leaves the mod's screens, so that trying things out there doesn't refill them each time.
+     * Only where the screens offer it, the client's word isn't enough; else the change waits for the respawn.
+     */
+    private static int equip(CommandContext<CommandSourceStack> ctx, boolean ammoBox) throws CommandSyntaxException {
+        ServerPlayer player = ctx.getSource().getPlayerOrException();
+        if (!CHANGED.remove(player.getUUID()) || player.isDeadOrDying()) {
+            return 0; // the respawn equips anyway
+        }
+        boolean allowed = ammoBox ? AmmoPackEntity.claimResupply(player) : nearStation(player);
+        if (allowed) {
+            ServerEvents.equipLoadout(player, ammoBox);
+        }
+        player.displayClientMessage(Component.translatable(allowed ? "classloadout.msg.equipped" : "classloadout.msg.equip_later"), allowed);
+        return 1;
+    }
+
+    private static boolean nearStation(ServerPlayer player) {
+        return BlockPos.betweenClosedStream(player.getBoundingBox().inflate(8))
+                .anyMatch(pos -> player.level().getBlockState(pos).is(ModRegistry.LOADOUT_STATION.get()));
+    }
+
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
         dispatcher.register(Commands.literal("class")
+                .requires(src -> src.hasPermission(2))
+                .then(Commands.literal("export")
+                        .requires(src -> src.hasPermission(2))
+                        .then(Commands.argument("name", StringArgumentType.greedyString())
+                                .executes(ctx -> exportConfig(ctx))))
+                .then(Commands.literal("import")
+                        .requires(src -> src.hasPermission(2))
+                        .then(Commands.argument("name", StringArgumentType.greedyString()).suggests(CONFIG_FILES)
+                                .executes(ctx -> importConfig(ctx))))
+                .then(Commands.literal("transfer")
+                        .requires(src -> src.hasPermission(2))
+                        .executes(ctx -> transferScreen(ctx)))
                 .then(Commands.literal("editor")
                         .requires(src -> src.hasPermission(2))
                         .executes(ctx -> editor(ctx)))
@@ -207,6 +348,17 @@ public final class ClassCommand {
                         .then(Commands.argument("item", ResourceLocationArgument.id()).suggests(ALL_ITEMS)
                         .then(Commands.argument("cost", IntegerArgumentType.integer(0))
                                 .executes(ctx -> priceSet(ctx)))))
+                .then(Commands.literal("sale")
+                        .requires(src -> src.hasPermission(2))
+                        .then(Commands.literal("off").executes(ctx -> saleSet(ctx, 0, mgr(ctx).getSalePercent())))
+                        .then(Commands.argument("count", IntegerArgumentType.integer(0))
+                                .then(Commands.argument("percent", IntegerArgumentType.integer(1, 99))
+                                        .executes(ctx -> saleSet(ctx, IntegerArgumentType.getInteger(ctx, "count"),
+                                                IntegerArgumentType.getInteger(ctx, "percent"))))))
+                .then(Commands.literal("usage")
+                        .requires(src -> src.hasPermission(2))
+                        .executes(ctx -> usageScreen(ctx))
+                        .then(Commands.literal("reset").executes(ctx -> usageReset(ctx))))
                 .then(Commands.literal("points")
                         .requires(src -> src.hasPermission(2))
                         .then(Commands.literal("add")
@@ -217,12 +369,6 @@ public final class ClassCommand {
                                 .then(Commands.argument("player", EntityArgument.player())
                                 .then(Commands.argument("amount", IntegerArgumentType.integer(0))
                                         .executes(ctx -> pointsSet(ctx))))))
-                .then(Commands.literal("buy")
-                        .then(Commands.argument("item", ResourceLocationArgument.id())
-                                .executes(ctx -> buy(ctx))))
-                .then(Commands.literal("trial")
-                        .then(Commands.argument("item", ResourceLocationArgument.id())
-                                .executes(ctx -> trial(ctx))))
                 .then(Commands.literal("guardspawner")
                         .requires(src -> src.hasPermission(2))
                         .then(Commands.literal("pause").executes(ctx -> guardSpawnerPause(ctx)))
@@ -248,6 +394,8 @@ public final class ClassCommand {
                                         .then(Commands.argument("entityType", ResourceLocationArgument.id()).suggests(ENTITY_TYPES)
                                         .then(Commands.argument("delaySeconds", IntegerArgumentType.integer(1))
                                                 .executes(ctx -> guardSpawnerConfig(ctx)))))
+                                .then(Commands.literal("facing").executes(ctx -> guardSpawnerFacing(ctx)))
+                                .then(Commands.literal("test").executes(ctx -> guardSpawnerTest(ctx)))
                                 .then(Commands.literal("item")
                                         .then(Commands.literal("add")
                                                 .then(Commands.argument("item", ResourceLocationArgument.id()).suggests(ALL_ITEMS)
@@ -258,45 +406,25 @@ public final class ClassCommand {
                                 .then(Commands.literal("template")
                                         .then(Commands.argument("id", UuidArgument.uuid()).suggests(TEMPLATE_IDS)
                                                 .executes(ctx -> guardSpawnerTemplateApply(ctx))))))
-                .then(Commands.literal("assign")
-                        .then(Commands.argument("slot", StringArgumentType.word()).suggests(SLOT_KEYS)
-                        .then(Commands.argument("item", ResourceLocationArgument.id()).suggests(ASSIGN_ITEMS)
-                                .executes(ctx -> assign(ctx, true, false))
-                                .then(Commands.literal("defer").executes(ctx -> assign(ctx, false, false)))
-                                .then(Commands.literal("ammobox").executes(ctx -> assign(ctx, true, true))))))
-                .then(Commands.literal("select")
-                        .then(Commands.argument("id", UuidArgument.uuid()).suggests(PRESET_IDS)
-                                .executes(ctx -> select(ctx, true, false))
-                                .then(Commands.literal("defer").executes(ctx -> select(ctx, false, false)))
-                                .then(Commands.literal("ammobox").executes(ctx -> select(ctx, true, true)))))
-                .then(Commands.literal("resupply")
-                        .then(Commands.literal("ammobox").executes(ctx -> resupply(ctx))))
-                .then(Commands.literal("clear")
-                        .executes(ctx -> clear(ctx, true, false))
-                        .then(Commands.literal("defer").executes(ctx -> clear(ctx, false, false)))
-                        .then(Commands.literal("ammobox").executes(ctx -> clear(ctx, true, true))))
-                .then(Commands.literal("mypreset")
-                        .then(Commands.literal("save")
-                                .then(Commands.argument("name", StringArgumentType.greedyString())
-                                        .executes(ctx -> myPresetSave(ctx))))
-                        .then(Commands.literal("select")
-                                .then(Commands.argument("id", UuidArgument.uuid()).suggests(MY_PRESET_IDS)
-                                        .executes(ctx -> myPresetSelect(ctx, true, false))
-                                        .then(Commands.literal("defer").executes(ctx -> myPresetSelect(ctx, false, false)))
-                                        .then(Commands.literal("ammobox").executes(ctx -> myPresetSelect(ctx, true, true)))))
-                        .then(Commands.literal("delete")
-                                .then(Commands.argument("id", UuidArgument.uuid()).suggests(MY_PRESET_IDS)
-                                        .executes(ctx -> myPresetDelete(ctx))))
-                        .then(Commands.literal("receive")
-                                .then(Commands.argument("id", UuidArgument.uuid())
-                                        .executes(ctx -> myPresetReceive(ctx))))
-                        .then(Commands.literal("shared")
-                                .then(Commands.argument("id", UuidArgument.uuid()).suggests(SHARED_PRESET_IDS)
-                                        .then(Commands.literal("select")
-                                                .executes(ctx -> myPresetSelectShared(ctx, true, false))
-                                                .then(Commands.literal("defer").executes(ctx -> myPresetSelectShared(ctx, false, false)))
-                                                .then(Commands.literal("ammobox").executes(ctx -> myPresetSelectShared(ctx, true, true))))
-                                        .then(Commands.literal("clear").executes(ctx -> myPresetClearShared(ctx))))))
+                .then(Commands.literal("attachments")
+                        .requires(src -> src.hasPermission(2))
+                        .executes(ctx -> attachmentsEditor(ctx))
+                        .then(Commands.literal("add")
+                                .then(Commands.argument("id", ResourceLocationArgument.id()).suggests(ALL_ATTACHMENTS)
+                                        .executes(ctx -> attachmentsAdd(ctx))))
+                        .then(Commands.literal("remove")
+                                .then(Commands.argument("id", ResourceLocationArgument.id()).suggests(ALLOWED_ATTACHMENTS)
+                                        .executes(ctx -> attachmentsRemove(ctx))))
+                        .then(Commands.literal("all").executes(ctx -> attachmentsSet(ctx, TaczCompat.allAttachmentIds())))
+                        .then(Commands.literal("none").executes(ctx -> attachmentsSet(ctx, List.of())))
+                        .then(Commands.literal("price")
+                                .then(Commands.literal("type")
+                                        .then(Commands.argument("type", StringArgumentType.word()).suggests(ATTACHMENT_TYPES)
+                                        .then(Commands.argument("cost", IntegerArgumentType.integer(0))
+                                                .executes(ctx -> attachmentsPriceType(ctx)))))
+                                .then(Commands.argument("id", ResourceLocationArgument.id()).suggests(ALL_ATTACHMENTS)
+                                .then(Commands.argument("cost", IntegerArgumentType.integer(0))
+                                        .executes(ctx -> attachmentsPrice(ctx))))))
                 .then(Commands.literal("teamkit")
                         .requires(src -> src.hasPermission(2))
                         .then(Commands.literal("list").executes(ctx -> teamKitList(ctx)))
@@ -718,7 +846,7 @@ public final class ClassCommand {
             case NOT_FOR_SALE -> fail(ctx, "classloadout.msg.not_for_sale", item.toString());
             case ALREADY_OWNED -> fail(ctx, "classloadout.msg.already_owned", item.toString());
             case INSUFFICIENT_FUNDS -> fail(ctx, "classloadout.msg.insufficient_funds",
-                    manager.getPrice(item), manager.getPoints(player.getUUID()));
+                    manager.getBuyPrice(item), manager.getPoints(player.getUUID()));
         };
     }
 
@@ -726,17 +854,39 @@ public final class ClassCommand {
      * Player self-service: a free, marked copy of an unpurchased shop item (plus that slot's ammo
      * grants) while on one of {@code shop.trialTeams}; {@link ShopTrials#sweep} takes it back later.
      */
-    private static int trial(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
+    /** {@code part}: also changes one part of the trial gun first; what it costs doesn't matter here. */
+    private static int trial(CommandContext<CommandSourceStack> ctx, boolean part) throws CommandSyntaxException {
         ServerPlayer player = ctx.getSource().getPlayerOrException();
         if (!ShopTrials.canTrial(player)) {
             return fail(ctx, "classloadout.msg.trial_range_only");
         }
         ResourceLocation item = ResourceLocationArgument.getId(ctx, "item");
         LoadoutManager manager = LoadoutManager.get(ctx.getSource().getServer());
-        if (manager.getPrice(item) <= 0) {
+        // Free items too, for trying unpaid parts on them.
+        if (!manager.isUsable(item) || manager.getPrice(item) <= 0
+                && Stream.of(LoadoutSlot.values()).noneMatch(slot -> manager.getWhitelist(slot).contains(item))) {
             return fail(ctx, "classloadout.msg.not_for_sale", item.toString());
         }
-        ServerEvents.giveItem(player, item, 1, manager, false, true);
+        ItemStack stack = ItemResolver.resolve(item, manager.getItemVariants());
+        if (part) {
+            if (!TaczCompat.isGun(stack)) {
+                return fail(ctx, "classloadout.msg.not_a_gun");
+            }
+            String type = StringArgumentType.getString(ctx, "type");
+            ResourceLocation attachment = noneIfAir(ResourceLocationArgument.getId(ctx, "attachment"));
+            if (!partFits(ctx, manager, stack, type, attachment)) {
+                return 0;
+            }
+            manager.setAttachment(ctx.getSource().getServer(), player, item, type, attachment);
+            CHANGED.add(player.getUUID());
+            ServerEvents.giveTrialGun(player, item, manager);
+            return 1;
+        }
+        if (TaczCompat.isGun(stack)) {
+            ServerEvents.giveTrialGun(player, item, manager);
+        } else {
+            ServerEvents.giveItem(player, item, 1, manager, false, true);
+        }
         for (LoadoutSlot slot : LoadoutSlot.values()) {
             var grants = manager.getAmmoGrants(slot, item);
             if (!grants.isEmpty()) {
@@ -758,6 +908,29 @@ public final class ClassCommand {
         LoadoutManager.get(ctx.getSource().getServer()).setGuardSpawnerConfig(gpos, entityType, delaySeconds);
         ctx.getSource().sendSuccess(() -> Component.translatable("classloadout.msg.guardspawner_configured",
                 entityType.toString(), delaySeconds), true);
+        return 1;
+    }
+
+    /** Turns the spawner the way the sender is looking (see {@link GuardSpawnerBlock#facing}). */
+    private static int guardSpawnerFacing(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
+        BlockPos pos = BlockPosArgument.getLoadedBlockPos(ctx, "pos");
+        BlockState state = ctx.getSource().getLevel().getBlockState(pos);
+        if (!(state.getBlock() instanceof GuardSpawnerBlock)) {
+            return fail(ctx, "classloadout.msg.guardspawner_none_here");
+        }
+        BlockState turned = GuardSpawnerBlock.facing(state, ctx.getSource().getRotation().y);
+        ctx.getSource().getLevel().setBlockAndUpdate(pos, turned);
+        ctx.getSource().sendSuccess(() -> Component.translatable("classloadout.msg.guardspawner_facing",
+                Math.round(GuardSpawnerBlock.yaw(turned))), true);
+        return 1;
+    }
+
+    private static int guardSpawnerTest(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
+        String error = ServerEvents.testGuardSpawner(ctx.getSource().getLevel(), BlockPosArgument.getLoadedBlockPos(ctx, "pos"));
+        if (error != null) {
+            return fail(ctx, error);
+        }
+        ctx.getSource().sendSuccess(() -> Component.translatable("classloadout.msg.guardspawner_tested"), true);
         return 1;
     }
 
@@ -857,13 +1030,10 @@ public final class ClassCommand {
      * second, independent OP-curated gate on top of the whitelist.
      * Fails if an OP has locked this slot via {@code force assign} (see
      * {@code LoadoutManager#isLocked}) - it stays fixed to whatever the OP
-     * set until they free it. {@code immediate} equips the change into the
-     * hotbar right away (the regular loadout station); with {@code false}
-     * (the "defer" command variant, sent by the deferred loadout locker)
-     * only the saved data changes and the hotbar is left alone until the
-     * next respawn.
+     * set until they free it. The change is only saved here,
+     * see {@link #equip}.
      */
-    private static int assign(CommandContext<CommandSourceStack> ctx, boolean immediate, boolean ammoBox) throws CommandSyntaxException {
+    private static int assign(CommandContext<CommandSourceStack> ctx, boolean ammoBox) throws CommandSyntaxException {
         ServerPlayer player = ctx.getSource().getPlayerOrException();
         LoadoutSlot slot = parseSlot(ctx);
         if (slot == null) {
@@ -871,27 +1041,313 @@ public final class ClassCommand {
         }
         ResourceLocation item = noneIfAir(ResourceLocationArgument.getId(ctx, "item"));
         LoadoutManager manager = LoadoutManager.get(ctx.getSource().getServer());
+        if (!mayChange(ctx, manager, player, slot, item, ammoBox)) {
+            return 0;
+        }
+        manager.setSlot(ctx.getSource().getServer(), player, slot, item);
+        return finishChange(player);
+    }
+
+    /** The restrictions on a player (re)choosing {@code item} for {@code slot}; sends the failure itself. Shared by assign and attach. */
+    private static boolean mayChange(CommandContext<CommandSourceStack> ctx, LoadoutManager manager, ServerPlayer player,
+            LoadoutSlot slot, @Nullable ResourceLocation item, boolean ammoBox) {
         if (manager.isLocked(player.getUUID(), slot)) {
-            return fail(ctx, "classloadout.msg.slot_locked",
+            fail(ctx, "classloadout.msg.slot_locked",
                     Component.translatable("classloadout.gui.slot_" + slot.key()));
+            return false;
         }
         if (ammoBox && (ItemResolver.isAmmoBox(item, manager.getItemVariants())
                 || ItemResolver.isAmmoBox(manager.getPersonalLoadout(player.getUUID()) == null ? null
                         : manager.getPersonalLoadout(player.getUUID()).get(slot), manager.getItemVariants()))) {
-            return fail(ctx, "classloadout.msg.ammo_box_slot_locked");
+            fail(ctx, "classloadout.msg.ammo_box_slot_locked");
+            return false;
+        }
+        if (item != null && !ItemResolver.isAvailable(item, manager.getItemVariants())) {
+            fail(ctx, "classloadout.msg.item_gone", item.toString());
+            return false;
         }
         if (item != null && !manager.isWhitelisted(slot, item)) {
-            return fail(ctx, "classloadout.msg.not_whitelisted", item.toString());
+            fail(ctx, "classloadout.msg.not_whitelisted", item.toString());
+            return false;
         }
         if (item != null && !manager.canEquip(player.getUUID(), item)) {
-            return fail(ctx, "classloadout.msg.not_purchased", item.toString());
+            fail(ctx, "classloadout.msg.not_purchased", item.toString());
+            return false;
         }
-        manager.setSlot(ctx.getSource().getServer(), player, slot, item);
-        if (immediate) {
-            ServerEvents.equipLoadout(player, ammoBox);
+        return true;
+    }
+
+    private static int random(CommandContext<CommandSourceStack> ctx, boolean ammoBox, boolean undo) throws CommandSyntaxException {
+        ServerPlayer player = ctx.getSource().getPlayerOrException();
+        if (undo) {
+            mgr(ctx).undoRandom(ctx.getSource().getServer(), player, ammoBox);
+        } else {
+            mgr(ctx).randomSelfService(ctx.getSource().getServer(), player, ammoBox);
         }
-        ctx.getSource().sendSuccess(() -> Component.translatable("classloadout.msg.slot_set",
-                Component.translatable("classloadout.gui.slot_" + slot.key())), false);
+        return finishChange(player);
+    }
+
+    /** Whether {@code part} (null = none) may go on {@code gun}; sends the failure itself. */
+    private static boolean partFits(CommandContext<CommandSourceStack> ctx, LoadoutManager manager, ItemStack gun, String type,
+            @Nullable ResourceLocation part) {
+        if (part != null && !manager.getAllowedAttachments().contains(part)) {
+            fail(ctx, "classloadout.msg.attachment_not_allowed", part.toString());
+            return false;
+        }
+        if (part != null ? !TaczCompat.canAttach(gun, type, part) : !TaczCompat.attachmentTypes(gun).contains(type)) {
+            fail(ctx, "classloadout.msg.attachment_incompatible");
+            return false;
+        }
+        return true;
+    }
+
+    private static int finishChange(ServerPlayer player) {
+        CHANGED.add(player.getUUID());
+        return 1;
+    }
+
+    /**
+     * Player self-service: puts an OP-allowed attachment on the gun in one of their own slots
+     * (minecraft:air forgets the choice). Same restrictions and equip behaviour as {@link #assign}.
+     */
+    private static int attach(CommandContext<CommandSourceStack> ctx, boolean ammoBox) throws CommandSyntaxException {
+        ServerPlayer player = ctx.getSource().getPlayerOrException();
+        LoadoutSlot slot = parseSlot(ctx);
+        if (slot == null) {
+            return fail(ctx, "classloadout.msg.unknown_slot", StringArgumentType.getString(ctx, "slot"));
+        }
+        LoadoutManager manager = mgr(ctx);
+        PersonalLoadout loadout = manager.getPersonalLoadout(player.getUUID());
+        ResourceLocation gun = loadout == null ? null : loadout.get(slot);
+        if (!mayChange(ctx, manager, player, slot, gun, ammoBox)) {
+            return 0;
+        }
+        ItemStack stack = gun == null ? null : ItemResolver.resolve(gun, manager.getItemVariants());
+        if (stack == null || !TaczCompat.isGun(stack)) {
+            return fail(ctx, "classloadout.msg.not_a_gun");
+        }
+        String type = StringArgumentType.getString(ctx, "type");
+        ResourceLocation item = noneIfAir(ResourceLocationArgument.getId(ctx, "attachment"));
+        if (!partFits(ctx, manager, stack, type, item)) {
+            return 0;
+        }
+        manager.setAttachment(ctx.getSource().getServer(), player, gun, type, item);
+        return finishChange(player);
+    }
+
+    @Nullable
+    private static ResourceLocation slotItem(LoadoutManager manager, ServerPlayer player, LoadoutSlot slot) {
+        PersonalLoadout loadout = manager.getPersonalLoadout(player.getUUID());
+        return loadout == null ? null : loadout.get(slot);
+    }
+
+    /** A fresh stack of the gun {@code id} stands for, or null if it isn't a gun. */
+    @Nullable
+    private static ItemStack gunStack(LoadoutManager manager, @Nullable ResourceLocation id) {
+        ItemStack stack = id == null ? null : ItemResolver.resolve(id, manager.getItemVariants());
+        return stack != null && TaczCompat.isGun(stack) ? stack : null;
+    }
+
+    /** Those of {@code chosen} the player still has to buy for this gun. */
+    private static List<ResourceLocation> locked(LoadoutManager manager, ServerPlayer player, ItemStack gun,
+            Map<String, ResourceLocation> chosen) {
+        ResourceLocation gunId = ItemResolver.idOf(gun);
+        return chosen.values().stream().filter(id -> !manager.isUnlocked(player.getUUID(), gunId, id)).toList();
+    }
+
+    /** Buys every chosen-but-locked attachment of the gun in {@code slot}, all or nothing. */
+    private static int attachUnlock(CommandContext<CommandSourceStack> ctx, boolean ammoBox) throws CommandSyntaxException {
+        ServerPlayer player = ctx.getSource().getPlayerOrException();
+        LoadoutSlot slot = parseSlot(ctx);
+        if (slot == null) {
+            return fail(ctx, "classloadout.msg.unknown_slot", StringArgumentType.getString(ctx, "slot"));
+        }
+        LoadoutManager manager = mgr(ctx);
+        ResourceLocation gun = slotItem(manager, player, slot);
+        if (!mayChange(ctx, manager, player, slot, gun, ammoBox)) {
+            return 0;
+        }
+        ItemStack stack = gunStack(manager, gun);
+        if (stack == null) {
+            return fail(ctx, "classloadout.msg.not_a_gun");
+        }
+        List<ResourceLocation> ids = locked(manager, player, stack,
+                manager.usableAttachments(stack, manager.getAttachments(player.getUUID(), gun)));
+        if (ids.isEmpty()) {
+            return fail(ctx, "classloadout.msg.attach_nothing_to_unlock");
+        }
+        long cost = manager.attachmentCost(ids);
+        if (!manager.unlockAttachments(ctx.getSource().getServer(), player, ItemResolver.idOf(stack), ids)) {
+            return fail(ctx, "classloadout.msg.insufficient_funds", cost, manager.getPoints(player.getUUID()));
+        }
+        ctx.getSource().sendSuccess(() -> Component.translatable("classloadout.msg.attach_unlocked",
+                ids.size(), cost, manager.getPoints(player.getUUID())), false);
+        return finishChange(player);
+    }
+
+    /** Switches the gun in {@code slot} to another of the player's saved customs. */
+    private static int attachCustom(CommandContext<CommandSourceStack> ctx, boolean ammoBox) throws CommandSyntaxException {
+        ServerPlayer player = ctx.getSource().getPlayerOrException();
+        LoadoutSlot slot = parseSlot(ctx);
+        if (slot == null) {
+            return fail(ctx, "classloadout.msg.unknown_slot", StringArgumentType.getString(ctx, "slot"));
+        }
+        LoadoutManager manager = mgr(ctx);
+        ResourceLocation gun = slotItem(manager, player, slot);
+        if (!mayChange(ctx, manager, player, slot, gun, ammoBox)) {
+            return 0;
+        }
+        if (gunStack(manager, gun) == null) {
+            return fail(ctx, "classloadout.msg.not_a_gun");
+        }
+        manager.switchCustom(ctx.getSource().getServer(), player, gun, IntegerArgumentType.getInteger(ctx, "number") - 1);
+        return finishChange(player);
+    }
+
+    /** Hands out a code for the customisation of the gun in {@code slot}, locked parts included. */
+    private static int attachShare(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
+        ServerPlayer player = ctx.getSource().getPlayerOrException();
+        LoadoutSlot slot = parseSlot(ctx);
+        if (slot == null) {
+            return fail(ctx, "classloadout.msg.unknown_slot", StringArgumentType.getString(ctx, "slot"));
+        }
+        LoadoutManager manager = mgr(ctx);
+        ResourceLocation gun = slotItem(manager, player, slot);
+        ItemStack stack = gunStack(manager, gun);
+        if (stack == null) {
+            return fail(ctx, "classloadout.msg.not_a_gun");
+        }
+        Map<String, ResourceLocation> chosen = manager.usableAttachments(stack, manager.getAttachments(player.getUUID(), gun));
+        if (chosen.isEmpty()) {
+            return fail(ctx, "classloadout.msg.attach_share_empty");
+        }
+        String code = manager.shareAttachments(ItemResolver.idOf(stack), chosen);
+        ctx.getSource().sendSuccess(() -> Component.translatable("classloadout.msg.attach_shared", TaczCompat.gunName(stack), code)
+                .withStyle(style -> style
+                        .withClickEvent(new ClickEvent(ClickEvent.Action.COPY_TO_CLIPBOARD, code))
+                        .withColor(ChatFormatting.AQUA)), false);
+        return 1;
+    }
+
+    /** Takes over someone's shared customisation for that gun; unlocks don't come with it. */
+    private static int attachReceive(CommandContext<CommandSourceStack> ctx, boolean ammoBox) throws CommandSyntaxException {
+        ServerPlayer player = ctx.getSource().getPlayerOrException();
+        LoadoutManager manager = mgr(ctx);
+        String code = StringArgumentType.getString(ctx, "code").trim().toUpperCase(Locale.ROOT);
+        LoadoutManager.AttachmentShare share = manager.getAttachmentShare(code);
+        if (share == null) {
+            return fail(ctx, "classloadout.msg.attach_unknown_code", code);
+        }
+        ItemStack plain = gunStack(manager, share.gun());
+        if (plain == null) {
+            return fail(ctx, "classloadout.msg.attach_receive_nothing");
+        }
+        // Choices are stored under the slot's own id, maybe a variant of the gun. A locked slot only if there is no other.
+        LoadoutSlot slot = null;
+        for (LoadoutSlot s : LoadoutSlot.values()) {
+            ItemStack stack = gunStack(manager, slotItem(manager, player, s));
+            if (stack != null && ItemResolver.idOf(stack).equals(share.gun())
+                    && (slot == null || manager.isLocked(player.getUUID(), slot))) {
+                slot = s;
+            }
+        }
+        if (slot == null) {
+            return fail(ctx, "classloadout.msg.attach_receive_no_gun", TaczCompat.gunName(plain));
+        }
+        ResourceLocation key = slotItem(manager, player, slot);
+        if (!mayChange(ctx, manager, player, slot, key, ammoBox)) {
+            return 0;
+        }
+        ItemStack gun = gunStack(manager, key);
+        Map<String, ResourceLocation> chosen = manager.usableAttachments(gun, share.chosen());
+        if (chosen.isEmpty()) {
+            return fail(ctx, "classloadout.msg.attach_receive_nothing");
+        }
+        manager.setAttachments(ctx.getSource().getServer(), player, key, chosen);
+        finishChange(player);
+        ctx.getSource().sendSuccess(() -> Component.translatable("classloadout.msg.attach_received", TaczCompat.gunName(gun)), false);
+        List<ResourceLocation> missing = locked(manager, player, gun, chosen);
+        if (!missing.isEmpty()) {
+            ctx.getSource().sendSuccess(() -> Component.translatable("classloadout.msg.attach_received_locked",
+                    missing.size(), manager.attachmentCost(missing)), false);
+        }
+        return 1;
+    }
+
+    private static int attachmentsPrice(CommandContext<CommandSourceStack> ctx) {
+        ResourceLocation id = ResourceLocationArgument.getId(ctx, "id");
+        if (!TaczCompat.allAttachmentIds().contains(id)) {
+            return fail(ctx, "classloadout.msg.unknown_attachment", id.toString());
+        }
+        int cost = IntegerArgumentType.getInteger(ctx, "cost");
+        mgr(ctx).setAttachmentPrice(ctx.getSource().getServer(), id, cost);
+        ctx.getSource().sendSuccess(() -> cost <= 0
+                ? Component.translatable("classloadout.msg.attachment_price_cleared", id.toString())
+                : Component.translatable("classloadout.msg.attachment_price_set", id.toString(), cost), true);
+        return 1;
+    }
+
+    /** Prices (0 = clears) every known attachment of one type, or all of them. */
+    private static int attachmentsPriceType(CommandContext<CommandSourceStack> ctx) {
+        String type = StringArgumentType.getString(ctx, "type");
+        if (!type.equals("all") && !TaczCompat.ATTACHMENT_TYPES.contains(type)) {
+            return fail(ctx, "classloadout.msg.unknown_attachment_type", type);
+        }
+        int cost = IntegerArgumentType.getInteger(ctx, "cost");
+        List<ResourceLocation> ids = TaczCompat.allAttachmentIds().stream()
+                .filter(id -> type.equals("all") || type.equals(TaczCompat.attachmentType(id))).toList();
+        mgr(ctx).setAttachmentPrices(ctx.getSource().getServer(), ids, cost);
+        Component name = Component.translatable(type.equals("all")
+                ? "classloadout.gui.category_all" : "classloadout.gui.attachment_type." + type);
+        ctx.getSource().sendSuccess(() -> cost <= 0
+                ? Component.translatable("classloadout.msg.attachment_type_price_cleared", ids.size(), name)
+                : Component.translatable("classloadout.msg.attachment_type_price_set", ids.size(), name, cost), true);
+        return ids.size();
+    }
+
+    private static int saleSet(CommandContext<CommandSourceStack> ctx, int count, int percent) {
+        mgr(ctx).setSale(ctx.getSource().getServer(), count, percent);
+        ctx.getSource().sendSuccess(() -> count <= 0 ? Component.translatable("classloadout.msg.sale_off")
+                : Component.translatable("classloadout.msg.sale_set", count, percent), true);
+        return 1;
+    }
+
+    private static int usageScreen(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
+        NetworkHandler.sendOpenUsage(ctx.getSource().getPlayerOrException(), mgr(ctx).usageRows());
+        return 1;
+    }
+
+    private static int usageReset(CommandContext<CommandSourceStack> ctx) {
+        mgr(ctx).resetUsage();
+        ctx.getSource().sendSuccess(() -> Component.translatable("classloadout.msg.usage_reset"), true);
+        return 1;
+    }
+
+    private static int attachmentsEditor(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
+        NetworkHandler.sendOpenAttachmentsEditor(ctx.getSource().getPlayerOrException());
+        return 1;
+    }
+
+    private static int attachmentsAdd(CommandContext<CommandSourceStack> ctx) {
+        ResourceLocation id = ResourceLocationArgument.getId(ctx, "id");
+        if (!TaczCompat.allAttachmentIds().contains(id)) {
+            return fail(ctx, "classloadout.msg.unknown_attachment", id.toString());
+        }
+        mgr(ctx).addAllowedAttachment(ctx.getSource().getServer(), id);
+        ctx.getSource().sendSuccess(() -> Component.translatable("classloadout.msg.attachment_added", id.toString()), true);
+        return 1;
+    }
+
+    private static int attachmentsRemove(CommandContext<CommandSourceStack> ctx) {
+        ResourceLocation id = ResourceLocationArgument.getId(ctx, "id");
+        mgr(ctx).removeAllowedAttachment(ctx.getSource().getServer(), id);
+        ctx.getSource().sendSuccess(() -> Component.translatable("classloadout.msg.attachment_removed", id.toString()), true);
+        return 1;
+    }
+
+    private static int attachmentsSet(CommandContext<CommandSourceStack> ctx, List<ResourceLocation> ids) {
+        mgr(ctx).setAllowedAttachments(ctx.getSource().getServer(), ids);
+        ctx.getSource().sendSuccess(() -> Component.translatable("classloadout.msg.attachments_set", ids.size()), true);
         return 1;
     }
 
@@ -899,9 +1355,9 @@ public final class ClassCommand {
      * Applies a preset to the player's own loadout as a starting point (they can keep tweaking
      * individual slots afterward). Any slot the player has locked (see {@code
      * LoadoutManager#isLocked}) keeps its OP-forced value instead of taking the preset's. See
-     * {@link #assign} for {@code immediate}.
+     * {@link #equip} for when it is put on.
      */
-    private static int select(CommandContext<CommandSourceStack> ctx, boolean immediate, boolean ammoBox) throws CommandSyntaxException {
+    private static int select(CommandContext<CommandSourceStack> ctx, boolean ammoBox) throws CommandSyntaxException {
         ServerPlayer player = ctx.getSource().getPlayerOrException();
         UUID id = UuidArgument.getUuid(ctx, "id");
         LoadoutManager manager = LoadoutManager.get(ctx.getSource().getServer());
@@ -910,9 +1366,7 @@ public final class ClassCommand {
             return fail(ctx, "classloadout.msg.class_not_found");
         }
         manager.applyPresetSelfService(ctx.getSource().getServer(), player, id, ammoBox);
-        if (immediate) {
-            ServerEvents.equipLoadout(player, ammoBox);
-        }
+        CHANGED.add(player.getUUID());
         ctx.getSource().sendSuccess(() -> Component.translatable("classloadout.msg.preset_applied", def.name()), false);
         return 1;
     }
@@ -1059,18 +1513,17 @@ public final class ClassCommand {
             ctx.getSource().sendFailure(Component.translatable("classloadout.msg.ammo_box_no_session"));
             return 0;
         }
+        CHANGED.remove(player.getUUID());
         ServerEvents.equipLoadout(player, true);
         ctx.getSource().sendSuccess(() -> Component.translatable("classloadout.msg.ammo_box_resupplied"), false);
         return 1;
     }
 
-    /** Locked slots (see {@code LoadoutManager#isLocked}) keep their OP-forced value instead of being wiped. See {@link #assign} for {@code immediate}. */
-    private static int clear(CommandContext<CommandSourceStack> ctx, boolean immediate, boolean ammoBox) throws CommandSyntaxException {
+    /** Locked slots (see {@code LoadoutManager#isLocked}) keep their OP-forced value instead of being wiped. See {@link #equip}. */
+    private static int clear(CommandContext<CommandSourceStack> ctx, boolean ammoBox) throws CommandSyntaxException {
         ServerPlayer player = ctx.getSource().getPlayerOrException();
         LoadoutManager.get(ctx.getSource().getServer()).clearPersonalLoadoutSelfService(ctx.getSource().getServer(), player, ammoBox);
-        if (immediate) {
-            ServerEvents.equipLoadout(player, ammoBox);
-        }
+        CHANGED.add(player.getUUID());
         ctx.getSource().sendSuccess(() -> Component.translatable("classloadout.msg.class_cleared"), false);
         return 1;
     }
@@ -1088,17 +1541,15 @@ public final class ClassCommand {
         return 1;
     }
 
-    /** Self-service: applies one of the player's own personal presets. Same {@code immediate}/{@code defer} split as {@link #select}. */
-    private static int myPresetSelect(CommandContext<CommandSourceStack> ctx, boolean immediate, boolean ammoBox) throws CommandSyntaxException {
+    /** Self-service: applies one of the player's own personal presets. */
+    private static int myPresetSelect(CommandContext<CommandSourceStack> ctx, boolean ammoBox) throws CommandSyntaxException {
         ServerPlayer player = ctx.getSource().getPlayerOrException();
         UUID id = UuidArgument.getUuid(ctx, "id");
         MinecraftServer server = ctx.getSource().getServer();
         if (!LoadoutManager.get(server).selectPersonalPreset(server, player, id, ammoBox)) {
             return fail(ctx, "classloadout.msg.class_not_found");
         }
-        if (immediate) {
-            ServerEvents.equipLoadout(player, ammoBox);
-        }
+        CHANGED.add(player.getUUID());
         ctx.getSource().sendSuccess(() -> Component.translatable("classloadout.msg.mypreset_applied"), false);
         return 1;
     }
@@ -1135,17 +1586,15 @@ public final class ClassCommand {
         return 1;
     }
 
-    /** Self-service: applies one of the player's own received shared presets. Same {@code immediate}/{@code defer} split as {@link #select}. */
-    private static int myPresetSelectShared(CommandContext<CommandSourceStack> ctx, boolean immediate, boolean ammoBox) throws CommandSyntaxException {
+    /** Self-service: applies one of the player's own received shared presets. */
+    private static int myPresetSelectShared(CommandContext<CommandSourceStack> ctx, boolean ammoBox) throws CommandSyntaxException {
         ServerPlayer player = ctx.getSource().getPlayerOrException();
         UUID id = UuidArgument.getUuid(ctx, "id");
         MinecraftServer server = ctx.getSource().getServer();
         if (!LoadoutManager.get(server).selectSharedPreset(server, player, id, ammoBox)) {
             return fail(ctx, "classloadout.msg.class_not_found");
         }
-        if (immediate) {
-            ServerEvents.equipLoadout(player, ammoBox);
-        }
+        CHANGED.add(player.getUUID());
         ctx.getSource().sendSuccess(() -> Component.translatable("classloadout.msg.mypreset_applied"), false);
         return 1;
     }
@@ -1158,6 +1607,50 @@ public final class ClassCommand {
             return fail(ctx, "classloadout.msg.class_not_found");
         }
         ctx.getSource().sendSuccess(() -> Component.translatable("classloadout.msg.mypreset_deleted"), false);
+        return 1;
+    }
+
+    private static int exportConfig(CommandContext<CommandSourceStack> ctx) {
+        String name = StringArgumentType.getString(ctx, "name");
+        if (!ConfigFiles.isValidName(name)) {
+            return fail(ctx, "classloadout.msg.bad_file_name");
+        }
+        boolean overwritten;
+        try {
+            overwritten = ConfigFiles.export(mgr(ctx), name);
+        } catch (IOException e) {
+            return fail(ctx, "classloadout.msg.export_failed", name, e.toString());
+        }
+        ctx.getSource().sendSuccess(() -> Component.translatable(
+                overwritten ? "classloadout.msg.export_overwritten" : "classloadout.msg.exported", name), true);
+        refreshTransferScreen(ctx);
+        return 1;
+    }
+
+    private static int importConfig(CommandContext<CommandSourceStack> ctx) {
+        String name = StringArgumentType.getString(ctx, "name");
+        if (!ConfigFiles.isValidName(name)) {
+            return fail(ctx, "classloadout.msg.bad_file_name");
+        }
+        try {
+            ConfigFiles.importFile(ctx.getSource().getServer(), name);
+        } catch (Exception e) {
+            return fail(ctx, "classloadout.msg.import_failed", name, String.valueOf(e.getMessage()));
+        }
+        ctx.getSource().sendSuccess(() -> Component.translatable("classloadout.msg.imported", name, ConfigFiles.BACKUP), true);
+        refreshTransferScreen(ctx);
+        return 1;
+    }
+
+    private static void refreshTransferScreen(CommandContext<CommandSourceStack> ctx) {
+        ServerPlayer player = ctx.getSource().getPlayer();
+        if (player != null) {
+            NetworkHandler.sendTransferScreen(player, ConfigFiles.list(), false);
+        }
+    }
+
+    private static int transferScreen(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
+        NetworkHandler.sendTransferScreen(ctx.getSource().getPlayerOrException(), ConfigFiles.list(), true);
         return 1;
     }
 
